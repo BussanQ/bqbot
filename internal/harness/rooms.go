@@ -5,13 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"bqbot/internal/driver"
 	"bqbot/internal/store"
@@ -104,11 +103,19 @@ func (h *Harness) DeleteRoom(id string) error {
 
 // SendRoom records one shared user entry. Mentions select the participants for this message.
 func (h *Harness) SendRoom(id, text string, attachments []driver.Attachment) (store.Message, error) {
-	if err := validateAttachments(attachments); err != nil {
+	return h.SubmitRoom(id, ChatInput{Text: text, Attachments: attachments})
+}
+
+// SubmitRoom records one group message and schedules the addressed members.
+func (h *Harness) SubmitRoom(id string, in ChatInput) (store.Message, error) {
+	if in.Mode != "" && in.Mode != "queue" {
+		return store.Message{}, errors.New("channels use queue mode")
+	}
+	if err := validateAttachments(in.Attachments); err != nil {
 		return store.Message{}, err
 	}
-	text = strings.TrimSpace(text)
-	if len(text) > 1<<20 || (text == "" && len(attachments) == 0) {
+	text := strings.TrimSpace(in.Text)
+	if len(text) > 1<<20 || (text == "" && len(in.Attachments) == 0) {
 		return store.Message{}, errors.New("empty or oversized message")
 	}
 	h.mu.Lock()
@@ -126,11 +133,31 @@ func (h *Harness) SendRoom(id, text string, attachments []driver.Attachment) (st
 		h.mu.Unlock()
 		return store.Message{}, err
 	}
+	ref, err := h.resolveReplyLocked("", id, in.ReplyTo)
+	if err != nil {
+		h.mu.Unlock()
+		return store.Message{}, err
+	}
+	mentions, err := roomMentions(room, bots, text)
+	if err != nil {
+		h.mu.Unlock()
+		return store.Message{}, err
+	}
+	if len(mentions) == 0 && ref != nil && (ref.BotID != "" || ref.Author != "") {
+		if ref.BotID == "" {
+			h.mu.Unlock()
+			return store.Message{}, fmt.Errorf("%w：旧消息缺少发言者 ID，请 @ 当前成员", ErrRoomAddress)
+		}
+		if !member(room, ref.BotID) {
+			h.mu.Unlock()
+			return store.Message{}, fmt.Errorf("%w：原发言者已离开群聊，请 @ 当前成员", ErrRoomAddress)
+		}
+		mentions = []string{ref.BotID}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	route := &roomRoute{room: room, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	h.routing[route] = true
 	h.mu.Unlock()
-	mentions := roomMentions(room, bots, text)
 	targets := mentions
 	if len(targets) == 0 {
 		target := room.LeadID
@@ -163,7 +190,7 @@ func (h *Harness) SendRoom(id, text string, attachments []driver.Attachment) (st
 	if !sameRoomConfig(room, latest) {
 		return store.Message{}, errors.New("channel changed during routing; retry message")
 	}
-	user := store.Message{ID: store.NewID(), Role: "user", Text: text, Attachments: append([]driver.Attachment(nil), attachments...), At: time.Now()}
+	user := store.Message{ID: store.NewID(), Role: "user", Text: text, ReplyTo: ref, Attachments: append([]driver.Attachment(nil), in.Attachments...), At: time.Now()}
 	round := &roomRound{}
 	var turns []*turn
 	for _, botID := range targets {
@@ -214,44 +241,6 @@ func member(room store.Room, id string) bool {
 		}
 	}
 	return false
-}
-func roomMentions(room store.Room, bots []store.Bot, text string) []string {
-	var result []string
-	lower := strings.ReplaceAll(strings.ToLower(text), "＠", "@")
-	for _, b := range bots {
-		if !member(room, b.ID) {
-			continue
-		}
-		for _, name := range []string{b.ID, b.Name} {
-			needle := "@" + strings.ToLower(name)
-			found := false
-			for start := 0; start < len(lower); {
-				i := strings.Index(lower[start:], needle)
-				if i < 0 {
-					break
-				}
-				i += start
-				end := i + len(needle)
-				prev, _ := utf8.DecodeLastRuneInString(lower[:i])
-				next, _ := utf8.DecodeRuneInString(lower[end:])
-				before := i == 0 || mentionBoundary(prev) || unicode.Is(unicode.Han, prev)
-				after := end == len(lower) || mentionBoundary(next)
-				if before && after {
-					found = true
-					break
-				}
-				start = end
-			}
-			if found {
-				result = append(result, b.ID)
-				break
-			}
-		}
-	}
-	return result
-}
-func mentionBoundary(r rune) bool {
-	return unicode.IsSpace(r) || strings.ContainsRune(",.:;!?，。；：！？、（）【】「」()[]{}", r)
 }
 
 // routeRoom only accepts an exact eligible ID. Every error, uncertainty, missing

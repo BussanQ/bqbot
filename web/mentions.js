@@ -17,12 +17,14 @@ export function mentionToken(bot, members) {
   // "@Bo Li" would also address a member called "Bo". Use the unique ID
   // whenever the router could interpret the display name as a second member.
   const name = bot.name.toLowerCase();
+  const reserved = (token) => ["everyone", "所有人"].includes(token);
+  if (reserved(name) || name.startsWith("{") || name.includes("＠")) return reserved(bot.id) ? "{" + bot.id + "}" : bot.id;
   const ambiguous = members.some((other) => other.id !== bot.id &&
     [other.id, other.name].some((alias) => {
       const prefix = alias.toLowerCase();
       return name === prefix || (name.startsWith(prefix) && boundary.test(name[prefix.length] || ""));
     }));
-  return ambiguous ? bot.id : bot.name;
+  return ambiguous ? (reserved(bot.id) ? "{" + bot.id + "}" : bot.id) : bot.name;
 }
 
 export function createMentionPicker(draft, list, getMembers, avatar) {
@@ -48,11 +50,13 @@ export function createMentionPicker(draft, list, getMembers, avatar) {
     const members = getMembers();
     const query = range.query.toLowerCase();
     const matches = members.filter((b) => [b.name, b.id].some((s) => s.toLowerCase().includes(query)));
-    if (!matches.length) return close();
-    const rows = matches.map((b) => {
+    const everyone = members.length > 0 && ["everyone", "所有人"].some((s) => s.includes(query));
+    if (!matches.length && !everyone) return close();
+    let rows = matches.map((b) => {
       const token = mentionToken(b, members);
       return `<div id="mention-${esc(b.id)}" role="option" data-member="${esc(b.id)}">${avatar(b)}<span>${esc(b.name)}</span><small>${esc(token === b.id ? b.id : b.engine)}</small></div>`;
     }).join("");
+    if (everyone) rows += `<div id="mention:everyone" role="option" data-member="*"><span class="avatar">＠</span><span>所有人</span><small>@everyone</small></div>`;
     if (renderedRows !== rows) {
       list.innerHTML = rows;
       renderedRows = rows;
@@ -65,12 +69,13 @@ export function createMentionPicker(draft, list, getMembers, avatar) {
     const members = getMembers();
     const bot = members.find((b) => b.id === id);
     const range = mentionAt(draft.value, draft.selectionStart, draft.selectionEnd);
-    if (!bot || !range || draft.disabled) return close();
+    const all = id === "*" && members.length > 0;
+    if ((!bot && !all) || !range || draft.disabled) return close();
     const preceding = draft.value[range.start - 1];
     const leading = preceding && !boundary.test(preceding) ? " " : "";
     const following = draft.value[range.end];
     const trailing = following === " " ? "" : " ";
-    draft.setRangeText(leading + "@" + mentionToken(bot, members) + trailing, range.start, range.end, "end");
+    draft.setRangeText(leading + "@" + (all ? "everyone" : mentionToken(bot, members)) + trailing, range.start, range.end, "end");
     if (!trailing) draft.setSelectionRange(draft.selectionEnd + 1, draft.selectionEnd + 1);
     close();
     draft.focus();

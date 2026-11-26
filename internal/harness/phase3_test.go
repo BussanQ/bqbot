@@ -170,7 +170,7 @@ func TestRoomSharedContextMentionsAndIsolation(t *testing.T) {
 			t.Fatal("room leaked into main")
 		}
 	}
-	if got := roomMentions(room, []store.Bot{a, b}, "email@Bo @Bob"); len(got) != 0 {
+	if got, err := roomMentions(room, []store.Bot{a, b}, "email@Bo @Bob"); err != nil || len(got) != 0 {
 		t.Fatalf("partial mention: %v", got)
 	}
 	snapshots, err := h.FullSnapshot()
@@ -624,6 +624,15 @@ func TestRoomHandoffUsesSharedContextAndWakesOnce(t *testing.T) {
 	messages, err := r.st.RoomTranscript(room.ID)
 	if err != nil || len(messages) != 6 || !strings.Contains(messages[len(messages)-1].Text, "channel answer") {
 		t.Fatalf("room handoff %+v %v", messages, err)
+	}
+	var senders []string
+	for _, m := range messages {
+		if m.Role == "user" && m.From != "" {
+			senders = append(senders, m.From+" "+m.BotID+" -> "+m.ToBotID)
+		}
+	}
+	if strings.Join(senders, "|") != "Ada "+a.ID+" -> "+b.ID+"|Bo "+b.ID+" -> "+a.ID {
+		t.Fatalf("wrong handoff authors or destinations: %v", senders)
 	}
 	main, _ := r.st.Transcript(a.ID)
 	if len(main) != 0 {

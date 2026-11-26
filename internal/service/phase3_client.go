@@ -27,8 +27,7 @@ func (c *Client) ThreadTranscript(id string) (v []store.Message, err error) {
 	return
 }
 func (c *Client) SendThread(id, text string, attachments []driver.Attachment, mode string) (v store.Message, err error) {
-	err = c.do("POST", threadPath(id)+"/send", sendRequest{text, attachments, mode}, &v)
-	return
+	return c.SubmitChat("thread", id, sendRequest{Text: text, Attachments: attachments, Mode: mode})
 }
 func (c *Client) CompactThread(id string) (v store.Thread, err error) {
 	err = c.do("POST", threadPath(id)+"/compact", struct{}{}, &v)
@@ -45,8 +44,7 @@ func (c *Client) RoomTranscript(id string) (v []store.Message, err error) {
 	return
 }
 func (c *Client) SendRoom(id, text string, attachments []driver.Attachment) (v store.Message, err error) {
-	err = c.do("POST", roomPath(id)+"/send", sendRequest{Text: text, Attachments: attachments}, &v)
-	return
+	return c.SubmitChat("room", id, sendRequest{Text: text, Attachments: attachments})
 }
 func (c *Client) CloneBot(id string) (v store.Bot, err error) {
 	err = c.do("POST", botPath(id)+"/clone", struct{}{}, &v)

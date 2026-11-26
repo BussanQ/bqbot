@@ -25,6 +25,16 @@ type approvalCard struct {
 	answer  string
 }
 
+// Providers only guarantee request IDs within one bot. A room may contain
+// two live questions with the same ID, including after an SSE reconnect.
+func approvalKey(botID, id string) string { return botID + "/" + id }
+
+func (a *app) dropApproval(botID, id string) {
+	for _, t := range a.threads {
+		delete(t.approvals, approvalKey(botID, id))
+	}
+}
+
 func (a *app) stop(id string) {
 	if err := a.api.Stop(id); err != nil {
 		a.status = err.Error()
@@ -74,14 +84,14 @@ func (a *app) approvalCards(c *ui.Context, b store.Bot, t *thread) {
 				}
 				ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 					if ui.Button(c, "Deny").Clicked() {
-						a.resolve(owner, id, driver.ApprovalDecision{Outcome: "deny"})
+						a.resolve(owner, r.ID, driver.ApprovalDecision{Outcome: "deny"})
 					}
 					if r.Kind == "question" {
 						if ui.PrimaryButton(c, "Answer").Disabled(strings.TrimSpace(card.answer) == "").Clicked() {
-							a.resolve(owner, id, driver.ApprovalDecision{Outcome: "answer", Answer: card.answer})
+							a.resolve(owner, r.ID, driver.ApprovalDecision{Outcome: "answer", Answer: card.answer})
 						}
 					} else if ui.PrimaryButton(c, "Allow").Clicked() {
-						a.resolve(owner, id, driver.ApprovalDecision{Outcome: "allow"})
+						a.resolve(owner, r.ID, driver.ApprovalDecision{Outcome: "allow"})
 					}
 				})
 			})
@@ -94,11 +104,7 @@ func (a *app) resolve(botID, id string, d driver.ApprovalDecision) {
 		a.status = err.Error()
 		return
 	}
-	for _, t := range a.threads {
-		if card := t.approvals[id]; card != nil && (card.botID == "" || card.botID == botID) {
-			delete(t.approvals, id)
-		}
-	}
+	a.dropApproval(botID, id)
 }
 
 func (a *app) openOptions(b store.Bot) {

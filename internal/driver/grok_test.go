@@ -82,6 +82,9 @@ func TestACPHelper(t *testing.T) {
 		fail("expected prompt")
 	}
 	prompt, _ := json.Marshal(m["params"])
+	if mode == "resume" && !strings.Contains(string(prompt), "current bot instructions") {
+		fail("resumed session missed current instructions")
+	}
 	if !strings.Contains(string(prompt), "image/png") {
 		fail("missing image")
 	}
@@ -138,6 +141,7 @@ func TestGrokInteractive(t *testing.T) {
 			calls := 0
 			if mode == "resume" {
 				in.Cursor = "previous"
+				in.System = "current bot instructions"
 			}
 			if mode != "no-callback" {
 				in.Approve = func(ctx context.Context, request ApprovalRequest) (ApprovalDecision, error) {

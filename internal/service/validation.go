@@ -155,6 +155,9 @@ func (s *Server) validateSettings(settings map[string]driver.EngineSettings) err
 	return nil
 }
 func validateSend(req sendRequest) error {
+	if req.ReplyTo != "" && !validID(req.ReplyTo) {
+		return invalid("invalid reply message ID")
+	}
 	if req.Mode != "" && req.Mode != "queue" && req.Mode != "steer" {
 		return invalid("mode must be queue or steer")
 	}

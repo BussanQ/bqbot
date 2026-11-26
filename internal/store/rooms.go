@@ -228,7 +228,7 @@ func (s *Store) deleteChatDataLocked(id string) error {
 	if err := writeJSON(s.roomsPath(), rooms); err != nil {
 		return err
 	}
-	return os.RemoveAll(s.memoryPath(id))
+	return errors.Join(os.RemoveAll(s.memoryPath(id)), os.RemoveAll(s.memoryPath(BotMemoryPrefix+id)))
 }
 
 // DecisionSettings stores provider configuration, never the secret itself.

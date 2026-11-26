@@ -174,9 +174,6 @@ func (h *Harness) dispatchAssignmentLocked(from *turn, plan plannedAssignment) (
 	if t.consult {
 		t.user.Text = "CONSULT ONLY: analyze and answer; do not change files, execute commands or take external actions.\n\n" + t.user.Text
 	}
-	if t.roomID != "" {
-		t.user.BotID = from.bot.ID
-	}
 	a := store.Assignment{ID: store.NewID(), SourceBotID: from.bot.ID, SourceThreadID: from.thread.ID, TargetBotID: target.ID, TargetThreadID: thread.ID, RoomID: from.roomID, Task: req.Task, Mode: req.Mode, Reply: req.Reply, DoneWhen: req.DoneWhen, Depth: t.depth, Status: "queued", CreatedAt: time.Now(), RootBotID: from.bot.ID, RootThreadID: from.thread.ID}
 	if t.consult {
 		a.Consult = true

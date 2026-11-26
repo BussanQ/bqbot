@@ -161,6 +161,8 @@ func newTurn(parent context.Context, bot store.Bot, user store.Message, from *tu
 		t.askerName = from.bot.Name
 		t.bot.ApprovalMode = from.bot.ApprovalMode
 		t.user.From = from.bot.Name
+		t.user.BotID = from.bot.ID
+		t.user.ToBotID = bot.ID
 	}
 	return t
 }
@@ -532,7 +534,7 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 	if err != nil {
 		return in, nil, err
 	}
-	in = driver.TurnInput{Text: t.user.Text, Model: b.Model, Effort: b.Effort, Cursor: t.cursor(), Dir: dir, Settings: settings[b.Engine], ApprovalMode: b.ApprovalMode, Attachments: append([]driver.Attachment(nil), t.user.Attachments...), Steer: t.steer}
+	in = driver.TurnInput{Text: messageText(t.user), Model: b.Model, Effort: b.Effort, Cursor: t.cursor(), Dir: dir, Settings: settings[b.Engine], ApprovalMode: b.ApprovalMode, Attachments: append([]driver.Attachment(nil), t.user.Attachments...), Steer: t.steer}
 	if t.roomID != "" {
 		in.Cursor = ""
 	}
@@ -552,20 +554,28 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 		if m.ID == t.user.ID && !in.RoomReview {
 			continue
 		}
-		text := m.Text
+		text := messageText(m)
 		if t.roomID != "" && m.From != "" {
-			text = m.From + ": " + text
+			sender := m.From
+			if m.ToBotID != "" {
+				sender += " (to @" + m.ToBotID + ")"
+			}
+			text = sender + ": " + text
 		}
 		if m.Role == "user" || m.Role == "assistant" {
 			role := m.Role
-			if t.round != nil && role == "assistant" && m.BotID != "" && m.BotID != b.ID {
+			if t.roomID != "" && role == "assistant" && m.BotID != "" && m.BotID != b.ID {
 				role = "user" // an attributed peer message, not this model's previous answer
 			}
 			in.History = append(in.History, driver.HistoryMessage{Role: role, Text: text, Attachments: append([]driver.Attachment(nil), m.Attachments...)})
 		}
 	}
 	if t.asker != "" && !t.wake {
-		in.Text = fmt.Sprintf("%s, another of the person's bots, asks you this. Your answer goes back to %s, not to the person.\n\n%s", t.askerName, t.askerName, t.user.Text)
+		audience := "Your answer goes back to " + t.askerName + ", not to the person."
+		if t.roomID != "" {
+			audience = "Your answer is visible to the group and goes back to " + t.askerName + "."
+		}
+		in.Text = fmt.Sprintf("%s, another of the person's bots, asks you this. %s\n\n%s", t.askerName, audience, t.user.Text)
 	}
 	in.Approve = func(ctx context.Context, req driver.ApprovalRequest) (driver.ApprovalDecision, error) {
 		return h.approval(ctx, t, req)
@@ -611,14 +621,20 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 			in.System += "\nThis conversation is shared with the room. Decide for yourself whether to respond as " + b.Name + ". Reply when addressed or when you have a useful contribution. Consider what others already said. When you have nothing to add, use no tools and output exactly " + roomPass + "."
 		}
 		if len(t.mentionedMembers) > 0 {
-			in.System += "\nOnly members mentioned by the user participate in this turn."
+			in.System += "\nThe user addressed you. Answer your part in this room, taking previous replies into account. Only the addressed members may participate."
 		}
 		if in.MCP != nil && len(t.mentionedMembers) != 1 {
 			in.System += "\nUse ask_bot to delegate to a channel member. It returns a receipt immediately; finish the turn without polling. You will be resumed when the result arrives."
 		}
 		scope = t.roomID
+	} else if b.Primary && t.thread.AskerID == "" && t.asker == "" {
+		context, err := h.primaryContextLocked(b.ID)
+		if err != nil {
+			return in, revoke, err
+		}
+		in.System += context
 	}
-	memories, e := h.Store.Recall(scope, t.user.Text)
+	memories, e := h.Store.RecallForTurn(b.ID, scope, t.user.Text)
 	if e != nil {
 		return in, revoke, e
 	}
@@ -681,7 +697,7 @@ func handledTool(label string) bool {
 	if !ok {
 		tool, ok = strings.CutPrefix(name, mcp.Server+".")
 	}
-	return ok && (tool == mcp.ToolAsk || tool == mcp.ToolCoordinate || strings.HasPrefix(tool, "external_"))
+	return ok && (tool == mcp.ToolAsk || tool == mcp.ToolCoordinate || mcp.IsTurnTool(tool))
 }
 
 func (t *turn) applyToolEvent(e driver.Event) bool {
@@ -781,6 +797,10 @@ func clip(s string, n int) string {
 }
 
 func clone(m store.Message) *store.Message {
+	if m.ReplyTo != nil {
+		ref := *m.ReplyTo
+		m.ReplyTo = &ref
+	}
 	m.Tools = append([]string(nil), m.Tools...)
 	m.ToolResults = maps.Clone(m.ToolResults)
 	m.Attachments = append([]driver.Attachment(nil), m.Attachments...)

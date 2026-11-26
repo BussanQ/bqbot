@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,6 +34,8 @@ func (*externalEngine) Run(ctx context.Context, in driver.TurnInput, emit func(d
 	if err != nil {
 		return err
 	}
+	// This fixture calls only the separately configured MCP server.
+	tools = slices.DeleteFunc(tools, func(tool map[string]any) bool { return tool["name"] == mcp.ToolMemory })
 	if len(tools) == 0 {
 		emit(driver.Event{Kind: driver.EvText, Text: "no external tools"})
 		return nil

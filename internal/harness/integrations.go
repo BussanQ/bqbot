@@ -13,6 +13,7 @@ import (
 
 	"bqbot/internal/composio"
 	"bqbot/internal/driver"
+	"bqbot/internal/mcp"
 	"bqbot/internal/mcpgateway"
 	"bqbot/internal/store"
 )
@@ -45,6 +46,9 @@ func (h *Harness) prepareExternal(t *turn, in *driver.TurnInput) (func(), error)
 		return nil, err
 	}
 	group := &externalGroup{tools: map[string]externalTool{}}
+	if in.MCP != nil && t.user.From == "" && t.thread.AskerID == "" && !t.wake {
+		group.tools[mcp.ToolMemory] = h.memoryTool(t)
+	}
 	cleanup := func() { group.close() }
 	add := func(id string, config mcpgateway.Config) error {
 		if in.MCP == nil {

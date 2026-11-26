@@ -1,9 +1,51 @@
 package harness
 
 import (
-	"bqbot/internal/store"
 	"errors"
+	"fmt"
+	"strings"
+
+	"bqbot/internal/store"
 )
+
+// primaryContextLocked describes the roster at the start of a private
+// turn. Only activity counts leave a teammate's conversation.
+func (h *Harness) primaryContextLocked(id string) (string, error) {
+	bots, err := h.Store.Bots()
+	if err != nil {
+		return "", err
+	}
+	var context strings.Builder
+	context.WriteString("\nYou are the person's primary Bot. Coordinate with relevant teammates when useful and bring their results back here. Current teammate activity:")
+	for _, bot := range bots {
+		if bot.ID == id {
+			continue
+		}
+		status := "idle"
+		if t := h.running[bot.ID]; t != nil {
+			status = "working"
+			if len(t.pending) != 0 {
+				status = "waiting for user input"
+			}
+		}
+		fmt.Fprintf(&context, "\n- %s: %s, queued: %d", bot.Name, status, len(h.queues[bot.ID]))
+	}
+	return context.String(), nil
+}
+
+// SetPrimaryBot also refreshes other clients because two profiles can change.
+func (h *Harness) SetPrimaryBot(id string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || h.deleting[id] {
+		return errors.New("bot is closing")
+	}
+	if err := h.Store.SetPrimaryBot(id); err != nil {
+		return err
+	}
+	h.metadataLocked(Update{BotID: id})
+	return nil
+}
 
 // SaveProfile serializes profile edits with deletion and notifies live clients.
 func (h *Harness) SaveProfile(bot store.Bot) error {

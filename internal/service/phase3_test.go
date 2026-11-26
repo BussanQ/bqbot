@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"bqbot/internal/driver"
+	"bqbot/internal/harness"
 	"bqbot/internal/store"
 )
 
@@ -149,6 +150,59 @@ func TestPhase3HTTPValidationAndCredentialBoundary(t *testing.T) {
 	}
 	a.Avatar = "/tmp/image"
 	statusIs(t, c.SaveBot(a), http.StatusBadRequest)
+}
+
+func TestPrimaryAndGroupRepliesOverHTTP(t *testing.T) {
+	_, c, h := newTestService(t, &driver.Echo{})
+	ada := mustSave(t, c, "ada")
+	bo := mustSave(t, c, "bo")
+	bo.Name = "Bo"
+	if err := c.SaveBot(bo); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetPrimaryBot(bo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := h.Bot(bo.ID); err != nil || !b.Primary {
+		t.Fatalf("new primary %+v, %v", b, err)
+	}
+	if b, err := h.Bot(ada.ID); err != nil || b.Primary {
+		t.Fatalf("old primary %+v, %v", b, err)
+	}
+	statusIs(t, c.SetPrimaryBot("missing"), http.StatusNotFound)
+	if err := c.SaveRoom(store.Room{ID: "team", Members: []string{bo.ID, ada.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	rooms, err := c.Rooms()
+	if err != nil || len(rooms) != 1 || rooms[0].Name != "Bo、Ada" || rooms[0].LeadID != bo.ID {
+		t.Fatalf("generated room %+v, %v", rooms, err)
+	}
+	if _, err := c.SendRoom("team", "@Ada first", nil); err != nil {
+		t.Fatal(err)
+	}
+	awaitIdle(t, func() bool { return h.Busy(ada.ID) })
+	shared, err := c.RoomTranscript("team")
+	if err != nil || len(shared) != 2 {
+		t.Fatalf("shared %+v, %v", shared, err)
+	}
+	msg := harness.ChatInput{Text: "expand", ReplyTo: shared[1].ID}
+	if _, err := c.SubmitChat("bot", bo.ID, msg); err == nil {
+		t.Fatal("foreign quote accepted by private endpoint")
+	} else {
+		statusIs(t, err, http.StatusBadRequest)
+	}
+	user, err := c.SubmitChat("room", "team", msg)
+	if err != nil || user.ReplyTo == nil || user.ReplyTo.BotID != ada.ID {
+		t.Fatalf("quote %+v, %v", user, err)
+	}
+	awaitIdle(t, func() bool { return h.Busy(ada.ID) })
+	scope := store.BotMemoryPrefix + bo.ID
+	if err := c.SaveMemory(scope, store.Memory{ID: "note", Text: "durable"}); err != nil {
+		t.Fatal(err)
+	}
+	if memories, err := c.Memories(scope); err != nil || len(memories) != 1 {
+		t.Fatalf("private memories %+v, %v", memories, err)
+	}
 }
 
 func TestMemoryMetadataUsesActualScope(t *testing.T) {

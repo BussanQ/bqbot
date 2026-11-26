@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"bqbot/internal/driver"
 	"bqbot/internal/harness"
 	"bqbot/internal/store"
 	"github.com/egoist/mygo/ui"
@@ -301,6 +302,40 @@ func TestPhase3HandoffAndEventIsolation(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Ada room reply") || !tt.HasText("Bo room reply") {
 		t.Fatal(tt.Texts())
+	}
+}
+
+func TestGroupQuestionsKeepTheirIssuingBot(t *testing.T) {
+	a, _, ada, bo := phase3Bots(t)
+	room := store.Room{ID: "room", Name: "Team", Members: []string{ada.ID, bo.ID}, LeadID: ada.ID}
+	if err := a.api.SaveRoom(room); err != nil {
+		t.Fatal(err)
+	}
+	req := driver.ApprovalRequest{ID: "same-provider-id", Kind: "question"}
+	rt := a.roomConversation(room.ID)
+	for _, sync := range []bool{false, true} {
+		a.fold(harness.Update{RoomID: room.ID, Sync: true})
+		for _, b := range []store.Bot{ada, bo} {
+			u := harness.Update{BotID: b.ID, RoomID: room.ID, Busy: true, Sync: sync}
+			if sync {
+				u.Approvals = []driver.ApprovalRequest{req}
+			} else {
+				u.Approval = &req
+			}
+			a.fold(u)
+		}
+		if len(rt.approvals) != 2 {
+			t.Fatalf("questions collapsed after sync=%t: %+v", sync, rt.approvals)
+		}
+		a.fold(harness.Update{BotID: ada.ID, RoomID: room.ID, ResolvedApproval: req.ID})
+		other := rt.approvals[approvalKey(bo.ID, req.ID)]
+		if len(rt.approvals) != 1 || other == nil || other.botID != bo.ID || other.request.ID != req.ID {
+			t.Fatal("resolved another bot's question")
+		}
+		a.dropApproval(bo.ID, req.ID)
+		if len(rt.approvals) != 0 {
+			t.Fatal("accepted question remains visible")
+		}
 	}
 }
 

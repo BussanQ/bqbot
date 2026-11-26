@@ -34,6 +34,7 @@ const paths = {
   hash: "M5 9h14M4 15h14M10 3 8 21M16 3l-2 18",
   dots: "M5 12h.01M12 12h.01M19 12h.01",
   copy: "M8 8h13v13H8zM16 8V3H3v13h5",
+  reply: "m10 5-7 6 7 6M4 11h8c5 0 8 3 9 8",
   folder: "M3 5h6l2 3h10v12H3z",
   memory: "M5 3h14v18H5zM9 7h6M9 11h6M9 15h4",
   pin: "m9 3 9 3-2 6 2 4-6-2-3 3-2-6zM8 16l-5 5",
@@ -79,6 +80,7 @@ let refreshing = false,
   approvalSignature = "";
 let syncAgentFields;
 const drafts = new Map(),
+  replyDrafts = new Map(),
   imageDrafts = new Map(),
   sending = new Set();
 const botByID = (id) => (state.bots || []).find((b) => b.id === id);
@@ -212,7 +214,7 @@ function renderNavigation() {
   navSignature = sig;
   const bots = [...(state.bots || [])]
     .filter((b) => showHidden || !b.hidden)
-    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
+    .sort((a, b) => Number(!!b.primary) - Number(!!a.primary) || Number(!!b.pinned) - Number(!!a.pinned));
   $("bot-count").textContent = bots.length;
   $("bots").innerHTML = bots.length
     ? bots
@@ -223,9 +225,9 @@ function renderNavigation() {
             b.unread ||
             (state.threads[b.id] || []).some((t) => state.unread[t.id] > 0);
           const threads = selected
-            ? (state.threads[b.id] || []).filter((t) => showClosed || !t.closed)
+            ? (state.threads[b.id] || []).filter((t) => !t.room_id && (showClosed || !t.closed))
             : [];
-          return `<button class="agent-row ${selected ? "selected" : ""}" data-select="${esc(b.id)}" aria-current="${selected ? "page" : "false"}">${avatar(b)}<span class="agent-label"><span class="agent-name">${esc(b.name)}${b.pinned ? " ·" : ""}</span><span class="agent-meta">${esc(agentName(b.engine))}${b.hidden ? " · 已隐藏" : ""}</span></span>${unread ? '<span class="nav-dot" aria-label="未读"></span>' : ""}</button>${threads.length > 1 ? threads.map((t) => `<button class="thread-row ${conversationKey === t.id ? "active" : ""}" data-select="${esc(t.id)}">${icon(t.closed ? "archive" : "chat")}${esc(niceTitle(t))}${t.asker_id ? " ↗" : ""}</button>`).join("") : ""}`;
+          return `<button class="agent-row ${selected ? "selected" : ""}" data-select="${esc(b.id)}" aria-current="${selected ? "page" : "false"}">${avatar(b)}<span class="agent-label"><span class="agent-name">${esc(b.name)}${b.pinned ? " ·" : ""}</span><span class="agent-meta">${b.primary ? "主 Bot · " : ""}${esc(agentName(b.engine))}${b.hidden ? " · 已隐藏" : ""}</span></span>${unread ? '<span class="nav-dot" aria-label="未读"></span>' : ""}</button>${threads.length > 1 ? threads.map((t) => `<button class="thread-row ${conversationKey === t.id ? "active" : ""}" data-select="${esc(t.id)}">${icon(t.closed ? "archive" : "chat")}${esc(niceTitle(t))}${t.asker_id ? " ↗" : ""}</button>`).join("") : ""}`;
         })
         .join("")
     : '<p class="nav-empty">添加一位伙伴，<br>开启你的第一段对话。</p>';
@@ -286,9 +288,25 @@ function toolLinesHTML(message) {
   });
   return `<details class="tool-lines"><summary>工具与协作 · ${rows.length} 项活动</summary><ul>${rows.join("")}</ul></details>`;
 }
+function messageAuthor(m) {
+  if (m.from) return m.from;
+  if (m.role === "user") return "你";
+  return botByID(m.bot_id)?.name || (!currentRoom() && currentBot()?.name) || "伙伴";
+}
+function messageExcerpt(m) {
+  const text = m.text?.trim() || (m.attachments?.length ? "[图片] " + (m.attachments[0].name || "") : m.tools?.[0] || "");
+  return Array.from(text.replace(/\s+/gu, " ")).slice(0, 160).join("");
+}
 function messageHTML(m) {
-  const b = botByID(m.bot_id) || currentBot() || { name: "伙伴" };
-  return `${m.role === "user" ? `<span class="avatar">${icon("user")}</span>` : avatar(b)}<div class="message-content"><div class="message-heading"><strong>${m.role === "user" ? "你" : esc(b.name)}</strong><time>${time(m.at)}</time><button class="icon-button" data-copy-message="${esc(m.id)}" aria-label="复制消息">${icon("copy")}</button>${m.role === "assistant" ? `<button class="model-button" data-speak-message="${esc(m.id)}" aria-label="朗读这条回复">朗读</button>` : ""}</div><div class="markdown">${markdown(m.text)}</div>${messageImagesHTML(m.attachments)}${toolLinesHTML(m)}</div>`;
+  const author = messageAuthor(m);
+  const human = m.role === "user" && !m.from;
+  const b = botByID(m.bot_id) || { name: author };
+  const destination = m.to_bot_id ? `<small class="handoff-to">转给 ${esc(botByID(m.to_bot_id)?.name || m.to_bot_id)}</small>` : "";
+  const ref = m.reply_to;
+  const quote = ref ? `<button class="message-quote" data-jump-message="${esc(ref.id)}" title="查看原消息"><strong>${esc(ref.author || "你")}</strong><span>${esc(ref.text)}</span></button>` : "";
+  const reply = !state.conversation?.closed && (m.text || m.attachments?.length || m.tools?.length)
+    ? `<button class="icon-button" data-reply-message="${esc(m.id)}" aria-label="回复这条消息" title="回复这条消息">${icon("reply")}</button>` : "";
+  return `${human ? `<span class="avatar">${icon("user")}</span>` : avatar(b)}<div class="message-content"><div class="message-heading"><strong>${esc(author)}</strong>${destination}<time>${time(m.at)}</time>${reply}<button class="icon-button" data-copy-message="${esc(m.id)}" aria-label="复制消息">${icon("copy")}</button>${m.role === "assistant" ? `<button class="model-button" data-speak-message="${esc(m.id)}" aria-label="朗读这条回复">朗读</button>` : ""}</div>${quote}<div class="markdown">${markdown(m.text)}</div>${messageImagesHTML(m.attachments)}${toolLinesHTML(m)}</div>`;
 }
 function messageImagesHTML(images = []) {
   const screenshots = images.filter((a) => a.name?.startsWith("computer-"));
@@ -312,7 +330,7 @@ function renderMessages(changed) {
   const c = state.conversation,
     stick = changed || nearBottom();
   const messages = c?.messages || [],
-    sig = JSON.stringify([messages, c?.pending, c?.busy]);
+    sig = JSON.stringify([messages, c?.pending, c?.busy, c?.closed]);
   if (sig !== messageSignature) {
     messageSignature = sig;
     const existing = new Map(
@@ -331,7 +349,7 @@ function renderMessages(changed) {
         const screenshotsOpen = el.querySelector(".computer-screenshots")?.open;
         el.className =
           "message " +
-          (m.role === "user"
+          (m.role === "user" && !m.from
             ? "user"
             : m.role === "error"
               ? "error"
@@ -377,6 +395,12 @@ function renderComposer() {
   const steerable = currentTurnAcceptsSteering();
   $("composer-area").hidden = !c;
   $("draft").disabled = disabled;
+  const reply = replyDrafts.get(conversationKey);
+  $("reply-draft").hidden = disabled || !reply;
+  if (!disabled && reply) {
+    $("reply-author").textContent = "回复 " + reply.author;
+    $("reply-excerpt").textContent = reply.text;
+  }
   $("draft").placeholder = !c
     ? "添加 AI 伙伴，开始第一段对话。"
     : c.closed
@@ -556,7 +580,7 @@ function openRoom(r) {
   const original = r ? structuredClone(r) : { members: [], reply_mode: "lead" };
   openDialog(
     r ? "编辑协作空间" : "让伙伴们一起协作",
-    `<form>${field("空间名称", "name", original.name, { required: true, max: 120, placeholder: "例如：产品工作室" })}<span class="form-help">参与伙伴</span>${state.bots.map((b) => `<label class="check-label"><input type="checkbox" name="members" value="${esc(b.id)}" ${original.members.includes(b.id) ? "checked" : ""}>${esc(b.name)} <span class="form-help">${esc(b.engine)}</span></label>`).join("")}<div class="form-row">${field("负责人", "lead_id", original.lead_id || state.bots[0].id, { select: state.bots.map((b) => [b.id, b.name]) })}${field(
+    `<form><span class="form-help">参与伙伴</span>${state.bots.map((b) => `<label class="check-label"><input type="checkbox" name="members" value="${esc(b.id)}" ${original.members.includes(b.id) ? "checked" : ""}>${esc(b.name)} <span class="form-help">${esc(b.engine)}</span></label>`).join("")}${field("空间名称", "name", original.name, { max: 120, placeholder: "留空时使用成员名称" })}<div class="form-row">${field("负责人", "lead_id", "", { select: [] })}${field(
       "优先发言",
       "reply_mode",
       original.reply_mode,
@@ -567,16 +591,29 @@ function openRoom(r) {
         ],
       },
     )}</div><p class="form-help">@ 一位或多位伙伴时，仅被点名的伙伴参与回复。未点名时，全体伙伴自行决定是否发言。</p>${field("共享指令", "instructions", original.instructions, { textarea: true })}${field("工作目录", "work_dir", original.work_dir, { placeholder: "可选，使用本机绝对路径" })}${dialogActions(r ? "保存更改" : "创建空间")}</form>`,
-    (data) =>
-      mutate({
+    (data) => {
+      if (!data.has("members")) throw new Error("请至少选择一位伙伴");
+      return mutate({
         kind: "save-room",
         room: {
           ...original,
           ...Object.fromEntries(data),
           members: data.getAll("members"),
         },
-      }),
+      });
+    },
   );
+  const form = $("dialog-body").querySelector("form");
+  const updateLead = (preferred) => {
+    const ids = new FormData(form).getAll("members");
+    const select = form.elements.lead_id;
+    select.replaceChildren(new Option("按成员顺序", ""), ...ids.map((id) => new Option(botByID(id)?.name || id, id)));
+    select.value = ids.includes(preferred) ? preferred : "";
+  };
+  updateLead(original.lead_id);
+  form.onchange = (event) => {
+    if (event.target.name === "members") updateLead(form.elements.lead_id.value);
+  };
 }
 async function openSettings(preferred, fromPicker = false) {
   const generation = dialogGeneration;
@@ -646,10 +683,11 @@ async function openMemories(
   scopeID = state.conversation?.room_id || state.conversation?.id,
 ) {
   if (!scopeID) return;
+  const botWide = scopeID.startsWith("bot:");
   const notes = (await action({ kind: "memories", scope: scopeID })) || [];
   openDialog(
-    "值得记住的事",
-    `<p class="form-help">这些笔记会作为当前对话的上下文，帮助伙伴更了解你。</p><div id="memory-list">${notes.map((n) => `<div class="memory-item"><p>${esc(n.text)}</p><div class="memory-actions"><button data-edit-memory="${esc(n.id)}">编辑</button><button data-delete-memory="${esc(n.id)}" class="danger">删除</button></div></div>`).join("") || '<p class="form-help">还没有记忆。可以记下偏好、背景或项目约定。</p>'}</div><form>${field("添加一条记忆", "text", "", { textarea: true, required: true })}${dialogActions("保存记忆")}</form>`,
+    botWide ? "伙伴长期记忆" : "对话记忆",
+    `<p class="form-help">${botWide ? "这位伙伴在私聊和群聊时都能使用这里的笔记。" : "这些笔记只在当前对话中使用。"}</p><div id="memory-list">${notes.map((n) => `<div class="memory-item"><p>${esc(n.text)}</p><div class="memory-actions"><button data-edit-memory="${esc(n.id)}">编辑</button><button data-delete-memory="${esc(n.id)}" class="danger">删除</button></div></div>`).join("") || '<p class="form-help">还没有记忆。</p>'}</div><form>${field("添加一条记忆", "text", "", { textarea: true, required: true })}${dialogActions("保存记忆")}</form>`,
     async (data) => {
       await mutate({
         kind: "save-memory",
@@ -726,6 +764,8 @@ function openMenu() {
           "伙伴",
           [
             ["edit", "伙伴配置", "settings"],
+            ["bot-memory", "伙伴长期记忆", "memory"],
+            ...(!b?.primary ? [["primary", "设为主 Bot", "users"]] : []),
             ["pin", b?.pinned ? "取消置顶" : "置顶伙伴", "pin"],
             ["unread", "标记为未读", "chat"],
             ["clone", "复制伙伴", "copy"],
@@ -768,8 +808,17 @@ function openMenu() {
       openThread();
       return;
     }
+    if (key === "primary") {
+      await mutate({ kind: "set-primary", id: b.id });
+      notify(`${b.name} 已设为主 Bot`);
+      return;
+    }
     if (key === "memory") {
       await openMemories();
+      return;
+    }
+    if (key === "bot-memory") {
+      await openMemories("bot:" + b.id);
       return;
     }
     if (key === "folder") {
@@ -890,6 +939,7 @@ async function send(steer = false) {
   if (!c || c.closed || sending.has(c.id)) return;
   const key = c.id,
     text = $("draft").value,
+    reply = replyDrafts.get(key),
     attachments = imageDrafts.get(key) || [];
   if (!text.trim() && !attachments.length) return;
   mentions.close();
@@ -900,12 +950,14 @@ async function send(steer = false) {
       kind: "send",
       ...scope(c),
       text,
+      reply_to: reply?.id,
       attachments,
       mode: currentTurnAcceptsSteering() && (steer || $("send-mode").value === "steer") ? "steer" : "queue",
     });
     // Preserve edits made while the service admitted this message.
-    if (drafts.get(key) === text) {
+    if ((drafts.get(key) || "") === text) {
       drafts.delete(key);
+      if (replyDrafts.get(key) === reply) replyDrafts.delete(key);
       if (conversationKey === key) {
         $("draft").value = "";
         resizeDraft();
@@ -1072,6 +1124,23 @@ $("inspector").onclick = run(async (e) => {
   if (e.target.closest("[data-new-thread]")) openThread();
 });
 $("messages").onclick = run(async (e) => {
+  const jump = e.target.closest("[data-jump-message]");
+  if (jump) {
+    const row = [...$("messages").children].find((el) => el.dataset.id === jump.dataset.jumpMessage);
+    row?.scrollIntoView({ block: "center" });
+    row?.classList.add("highlight");
+    return;
+  }
+  const reply = e.target.closest("[data-reply-message]");
+  if (reply && !state.conversation?.closed) {
+    const m = state.conversation?.messages.find((m) => m.id === reply.dataset.replyMessage);
+    if (m) {
+      replyDrafts.set(conversationKey, { id: m.id, author: messageAuthor(m), text: messageExcerpt(m) });
+      renderComposer();
+      $("draft").focus();
+    }
+    return;
+  }
   const speak = e.target.closest("[data-speak-message]");
   if (speak) {
     const message = state.conversation?.messages.find((m) => m.id === speak.dataset.speakMessage);
@@ -1101,6 +1170,11 @@ $("messages").onclick = run(async (e) => {
     notify("代码已复制");
   }
 });
+$("cancel-reply").onclick = () => {
+  replyDrafts.delete(conversationKey);
+  renderComposer();
+  $("draft").focus();
+};
 $("approvals").oninput = (e) => {
   if (!e.target.matches("[data-answer]")) return;
   for (const choice of e.target.closest("[data-approval]").querySelectorAll("[data-answer-choice]"))
@@ -1169,7 +1243,8 @@ document.addEventListener("keydown", (e) => {
     !$("dialog").open
   ) {
     e.preventDefault();
-    openThread();
+    if (e.shiftKey) openRoom();
+    else openThread();
   }
 });
 // Load recovery state after registering the invalidation listener. Refreshes

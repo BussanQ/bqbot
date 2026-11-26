@@ -79,6 +79,7 @@ func (s *Store) SaveProfile(bot Bot) error {
 			continue
 		}
 		bot.Created = old.Created
+		bot.Primary = old.Primary
 		bot.Cursor, bot.Handoffs = "", nil
 		if sameSession(old, bot) {
 			bot.Cursor, bot.Handoffs = old.Cursor, old.Handoffs
@@ -88,6 +89,7 @@ func (s *Store) SaveProfile(bot Bot) error {
 		bots[i] = bot
 		return s.writeBots(bots)
 	}
+	bot.Primary = len(bots) == 0
 	bot.Cursor, bot.Handoffs = "", nil
 	if bot.Created.IsZero() {
 		bot.Created = time.Now()

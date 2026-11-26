@@ -39,14 +39,19 @@ func (h *Harness) CreateThread(botID, title string) (store.Thread, error) {
 
 // SendThread admits work to the bot FIFO, keeping steering within this thread.
 func (h *Harness) SendThread(id, text string, attachments []driver.Attachment, mode string) (store.Message, error) {
-	if mode != "" && mode != "queue" && mode != "steer" {
+	return h.SubmitThread(id, ChatInput{Text: text, Attachments: attachments, Mode: mode})
+}
+
+// SubmitThread resolves a private reply target and admits the message for queueing or steering.
+func (h *Harness) SubmitThread(id string, in ChatInput) (store.Message, error) {
+	if in.Mode != "" && in.Mode != "queue" && in.Mode != "steer" {
 		return store.Message{}, errors.New("unknown submit mode")
 	}
-	if err := validateAttachments(attachments); err != nil {
+	if err := validateAttachments(in.Attachments); err != nil {
 		return store.Message{}, err
 	}
-	text = strings.TrimSpace(text)
-	if len(text) > 1<<20 || (text == "" && len(attachments) == 0) {
+	text := strings.TrimSpace(in.Text)
+	if len(text) > 1<<20 || (text == "" && len(in.Attachments) == 0) {
 		return store.Message{}, errors.New("empty or oversized message")
 	}
 	h.mu.Lock()
@@ -72,8 +77,12 @@ func (h *Harness) SendThread(id, text string, attachments []driver.Attachment, m
 	if d == nil {
 		return store.Message{}, errors.New("engine is unavailable")
 	}
-	user := store.Message{ID: store.NewID(), Role: "user", Text: text, ThreadID: id, Attachments: append([]driver.Attachment(nil), attachments...), At: time.Now()}
-	if current := h.running[bot.ID]; mode == "steer" && current != nil && current.thread.ID == id && current.asker == "" && current.ctx.Err() == nil && current.prepared && current.bot.Engine == bot.Engine && len(attachments) == 0 && len(h.queues[bot.ID]) == 0 {
+	ref, err := h.resolveReplyLocked(id, "", in.ReplyTo)
+	if err != nil {
+		return store.Message{}, err
+	}
+	user := store.Message{ID: store.NewID(), Role: "user", Text: text, ReplyTo: ref, ThreadID: id, Attachments: append([]driver.Attachment(nil), in.Attachments...), At: time.Now()}
+	if current := h.running[bot.ID]; in.Mode == "steer" && current != nil && current.thread.ID == id && current.asker == "" && current.ctx.Err() == nil && current.prepared && current.bot.Engine == bot.Engine && len(in.Attachments) == 0 && len(h.queues[bot.ID]) == 0 {
 		if driver.SupportsSteering(d) && len(current.steer) < cap(current.steer) {
 			if err := h.record(current, user); err != nil {
 				return store.Message{}, err
@@ -81,7 +90,7 @@ func (h *Harness) SendThread(id, text string, attachments []driver.Attachment, m
 			if err := h.publishLocked(current, Update{BotID: bot.ID, User: clone(user), Busy: true}); err != nil {
 				return store.Message{}, err
 			}
-			current.steer <- text
+			current.steer <- messageText(user)
 			return user, nil
 		}
 	}

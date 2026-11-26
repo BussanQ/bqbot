@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 // Bot is an agent the person chats with.
 type Bot struct {
+	Primary      bool   `json:"primary,omitempty"`
 	Pinned       bool   `json:"pinned,omitempty"`
 	Unread       bool   `json:"unread,omitempty"`
 	Hidden       bool   `json:"hidden,omitempty"`
@@ -42,7 +44,9 @@ type Bot struct {
 // Message is one entry of a bot's transcript.
 type Message struct {
 	BotID       string              `json:"bot_id,omitempty"`
+	ToBotID     string              `json:"to_bot_id,omitempty"` // destination of a bot-to-bot handoff
 	ThreadID    string              `json:"thread_id,omitempty"`
+	ReplyTo     *MessageReference   `json:"reply_to,omitempty"`
 	Attachments []driver.Attachment `json:"attachments,omitempty"`
 	ID          string              `json:"id"`
 	Role        string              `json:"role"` // user, assistant, error
@@ -53,6 +57,15 @@ type Message struct {
 	// collaboration notes can keep their original ordered labels.
 	ToolResults map[int]ToolResult `json:"tool_results,omitempty"`
 	At          time.Time          `json:"at"`
+}
+
+// MessageReference identifies a quoted message in the same transcript. The
+// service takes the excerpt and author from the original at send time.
+type MessageReference struct {
+	ID     string `json:"id"`
+	BotID  string `json:"bot_id,omitempty"`
+	Author string `json:"author,omitempty"`
+	Text   string `json:"text"`
 }
 
 type ToolResult struct {
@@ -122,18 +135,30 @@ func (s *Store) EnsureDefaultAgent() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	marker := filepath.Join(s.dir, "default-agent-v1.json")
-	if _, err := os.Stat(marker); err == nil {
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
 	bots, err := s.readBots()
 	if err != nil {
 		return err
 	}
+	var starter string
+	if err := readJSONFile(marker, &starter); err != nil {
+		return err
+	}
+	if starter != "" {
+		// Upgrade installations whose starter was created before primary Bots.
+		// The marker stores its ID even if it has since been renamed or deleted.
+		if assignDefaultPrimary(bots, starter) {
+			return s.writeBots(bots)
+		}
+		return nil
+	}
 	id := "bqbot"
 	for _, bot := range bots {
 		if strings.EqualFold(bot.Name, "bqbot") {
+			if assignDefaultPrimary(bots, bot.ID) {
+				if err := s.writeBots(bots); err != nil {
+					return err
+				}
+			}
 			return writeJSON(marker, bot.ID)
 		}
 		if bot.ID == id {
@@ -141,10 +166,41 @@ func (s *Store) EnsureDefaultAgent() error {
 		}
 	}
 	bot := Bot{ID: id, Name: "bqbot", Engine: "bqbot", ApprovalMode: "ask", Created: time.Now(), Persona: "你是 bqbot，用户的工作区助手。根据实际可用的工具协助用户，用工具结果核实操作是否成功。"}
-	if err := s.writeBots(append(bots, bot)); err != nil {
+	bots = append(bots, bot)
+	assignDefaultPrimary(bots, bot.ID)
+	if err := s.writeBots(bots); err != nil {
 		return err
 	}
 	return writeJSON(marker, bot.ID)
+}
+
+func assignDefaultPrimary(bots []Bot, preferred string) bool {
+	if len(bots) == 0 || slices.ContainsFunc(bots, func(b Bot) bool { return b.Primary }) {
+		return false
+	}
+	index := slices.IndexFunc(bots, func(b Bot) bool { return b.ID == preferred })
+	if index < 0 {
+		index = slices.IndexFunc(bots, func(b Bot) bool { return !b.Hidden })
+	}
+	bots[max(index, 0)].Primary = true
+	return true
+}
+
+// SetPrimaryBot replaces the main point of contact in one roster write.
+func (s *Store) SetPrimaryBot(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	bots, err := s.readBots()
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(bots, func(b Bot) bool { return b.ID == id }) {
+		return errors.New("bot not found")
+	}
+	for i := range bots {
+		bots[i].Primary = bots[i].ID == id
+	}
+	return s.writeBots(bots)
 }
 
 // SaveBot adds the bot, or replaces the one with its ID.
@@ -160,6 +216,7 @@ func (s *Store) SaveBot(bot Bot) error {
 	}
 	for i := range bots {
 		if bots[i].ID == bot.ID {
+			bot.Primary = bots[i].Primary
 			if !sameSession(bots[i], bot) {
 				if err := s.invalidateThreadCursorsLocked(bot); err != nil {
 					return err
@@ -171,6 +228,7 @@ func (s *Store) SaveBot(bot Bot) error {
 			return s.writeBots(bots)
 		}
 	}
+	bot.Primary = false
 	return s.writeBots(append(bots, bot))
 }
 
@@ -187,11 +245,17 @@ func (s *Store) DeleteBot(id string) error {
 		return err
 	}
 	kept := bots[:0]
+	removedPrimary := false
 	for _, b := range bots {
 		if b.ID != id {
 			delete(b.Handoffs, id) // its session with the deleted bot
 			kept = append(kept, b)
+		} else {
+			removedPrimary = b.Primary
 		}
+	}
+	if removedPrimary {
+		assignDefaultPrimary(kept, "")
 	}
 	if err := s.writeBots(kept); err != nil {
 		return err

@@ -339,7 +339,9 @@ func (d *Grok) Run(ctx context.Context, in TurnInput, emit func(Event)) error {
 	}
 	emit(Event{Kind: EvSession, Cursor: sessionID})
 	prompt := []any{}
-	if in.System != "" && in.Cursor == "" {
+	// ACP accepts instructions as prompt blocks. The bot's profile, recalled
+	// memory and current teammate activity can change between resumed turns.
+	if in.System != "" {
 		prompt = append(prompt, map[string]string{"type": "text", "text": in.System})
 	}
 	// History is supplied by the harness only for a fresh/recovered CLI session.

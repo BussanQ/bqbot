@@ -29,6 +29,7 @@ export interface Attachment {
 }
 
 export interface Bot {
+  primary?: boolean;
   pinned?: boolean;
   unread?: boolean;
   hidden?: boolean;
@@ -150,6 +151,7 @@ export interface WebAction {
   bot_id: string;
   scope: string;
   text: string;
+  reply_to?: string;
   mode: string;
   show_hidden: boolean;
   bot: Bot;

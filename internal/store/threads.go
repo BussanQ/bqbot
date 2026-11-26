@@ -467,6 +467,7 @@ func (s *Store) CloneBot(id string) (Bot, error) {
 		b.Handoffs = nil
 		b.Created = time.Now()
 		b.Pinned = false
+		b.Primary = false
 		b.Hidden = false
 		b.Unread = false
 		if err := s.writeBots(append(bots, b)); err != nil {

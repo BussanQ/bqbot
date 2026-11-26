@@ -7,6 +7,14 @@ import (
 	"strings"
 )
 
+// ToolMemory manages the notebook bound to the current turn.
+const ToolMemory = "manage_memory"
+
+// IsTurnTool reports tools discovered through the active turn's gateway.
+func IsTurnTool(name string) bool {
+	return name == ToolMemory || strings.HasPrefix(name, "external_")
+}
+
 // ExternalBackend exposes only tools discovered for the authenticated turn.
 type ExternalBackend interface {
 	ExternalTools(context.Context) ([]map[string]any, error)
@@ -54,7 +62,7 @@ func callExternal(ctx context.Context, b Backend, params json.RawMessage) (map[s
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
-	if json.Unmarshal(params, &p) != nil || !strings.HasPrefix(p.Name, "external_") {
+	if json.Unmarshal(params, &p) != nil || !IsTurnTool(p.Name) {
 		return nil, false
 	}
 	external, ok := b.(ExternalBackend)

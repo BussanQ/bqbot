@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestDefaultAgentBootstrap(t *testing.T) {
 	st, err := Open(t.TempDir())
@@ -40,4 +43,63 @@ func TestDefaultAgentBootstrap(t *testing.T) {
 	if err != nil || len(bots) != 1 || bots[0].Engine != "echo" {
 		t.Fatal(bots, err)
 	}
+}
+
+func TestPrimaryBotUpgradeAndReplacement(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Version-one installs may have renamed the starter before this upgrade.
+	starter := Bot{ID: "starter", Name: "Renamed", Engine: "echo"}
+	other := Bot{ID: "other", Name: "Editor", Engine: "echo"}
+	if err := st.writeBots([]Bot{other, starter}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(filepath.Join(dir, "default-agent-v1.json"), starter.ID); err != nil {
+		t.Fatal(err)
+	}
+	primary := func(s *Store, want string) {
+		t.Helper()
+		bots, err := s.Bots()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, b := range bots {
+			if b.Primary {
+				ids = append(ids, b.ID)
+			}
+		}
+		if len(ids) != 1 || ids[0] != want {
+			t.Fatalf("primary %v, want %s", ids, want)
+		}
+	}
+	if err := st.EnsureDefaultAgent(); err != nil {
+		t.Fatal(err)
+	}
+	primary(st, starter.ID)
+	if err := st.SetPrimaryBot(other.ID); err != nil {
+		t.Fatal(err)
+	}
+	starter.Primary = true
+	if err := st.SaveProfile(starter); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := st.CloneBot(other.ID); err != nil || b.Primary {
+		t.Fatalf("clone: %+v, %v", b, err)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.EnsureDefaultAgent(); err != nil {
+		t.Fatal(err)
+	}
+	primary(reopened, other.ID)
+	if err := reopened.DeleteBot(other.ID); err != nil {
+		t.Fatal(err)
+	}
+	primary(reopened, starter.ID)
 }

@@ -161,6 +161,12 @@ func (s *Server) handler() http.Handler {
 	s.modelRoutes(mux)
 	mux.HandleFunc("GET /v1/bots", func(w http.ResponseWriter, r *http.Request) { v, e := s.h.Store.Bots(); result(w, v, e) })
 	mux.HandleFunc("PUT /v1/bots", s.saveBot)
+	mux.HandleFunc("PUT /v1/bots/{bot}/primary", s.withBot(func(w http.ResponseWriter, r *http.Request, b store.Bot) {
+		var req struct{}
+		if decode(w, r, &req) {
+			result(w, struct{}{}, s.h.SetPrimaryBot(b.ID))
+		}
+	}))
 	mux.HandleFunc("DELETE /v1/bots/{bot}", s.withBot(func(w http.ResponseWriter, r *http.Request, b store.Bot) {
 		s.computerMu.Lock()
 		defer s.computerMu.Unlock()
@@ -243,6 +249,9 @@ func fail(w http.ResponseWriter, err error) {
 	}
 	if errors.Is(err, harness.ErrBusy) {
 		status = http.StatusConflict
+	}
+	if errors.Is(err, harness.ErrReplyTarget) || errors.Is(err, harness.ErrRoomAddress) {
+		status = http.StatusBadRequest
 	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
@@ -333,11 +342,7 @@ func (s *Server) saveBot(w http.ResponseWriter, r *http.Request) {
 	result(w, struct{}{}, err)
 }
 
-type sendRequest struct {
-	Text        string              `json:"text"`
-	Attachments []driver.Attachment `json:"attachments,omitempty"`
-	Mode        string              `json:"mode,omitempty"`
-}
+type sendRequest = harness.ChatInput
 
 func (s *Server) send(w http.ResponseWriter, r *http.Request, b store.Bot) {
 	var req sendRequest
@@ -356,7 +361,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, b store.Bot) {
 		fail(w, err)
 		return
 	}
-	v, err := s.h.Submit(b, req.Text, req.Attachments, req.Mode)
+	v, err := s.h.SubmitThread(b.ID, req)
 	result(w, v, err)
 }
 func (s *Server) approve(w http.ResponseWriter, r *http.Request, b store.Bot) {

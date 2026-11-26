@@ -174,7 +174,7 @@ func (h *Harness) finishAssignmentLocked(j *asyncJob, t *turn) {
 	if t.err != nil {
 		text = fmt.Sprintf("Handoff to %s failed (assignment %s). Explain the failure and continue.\n%s", t.bot.Name, j.assignment.ID, t.err)
 	}
-	wake := newTurn(context.Background(), bot, store.Message{ID: store.NewID(), Role: "user", From: t.bot.Name, Text: text, At: time.Now()}, nil)
+	wake := newTurn(context.Background(), bot, store.Message{ID: store.NewID(), Role: "user", From: t.bot.Name, BotID: t.bot.ID, ToBotID: bot.ID, Text: text, At: time.Now()}, nil)
 	wake.thread = thread
 	wake.roomID = j.roomID
 	wake.mentionedMembers = j.source.mentionedMembers

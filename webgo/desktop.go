@@ -129,7 +129,10 @@ func (d *Desktop) State() (json.RawMessage, error) {
 		for _, card := range t.approvals {
 			c.Approvals = append(c.Approvals, webApproval{BotID: card.botID, Request: card.request})
 		}
-		sort.Slice(c.Approvals, func(i, j int) bool { return c.Approvals[i].Request.ID < c.Approvals[j].Request.ID })
+		sort.Slice(c.Approvals, func(i, j int) bool {
+			a, b := c.Approvals[i], c.Approvals[j]
+			return approvalKey(a.BotID, a.Request.ID) < approvalKey(b.BotID, b.Request.ID)
+		})
 		if meta, ok := a.threadMeta(t.id); ok {
 			c.Closed = meta.Closed || meta.AskerID != "" || meta.RoomID != ""
 		}
@@ -149,6 +152,7 @@ type WebAction struct {
 	BotID       string                           `json:"bot_id"`
 	Scope       string                           `json:"scope"`
 	Text        string                           `json:"text"`
+	ReplyTo     string                           `json:"reply_to,omitempty"`
 	Mode        string                           `json:"mode"`
 	ShowHidden  bool                             `json:"show_hidden"`
 	Bot         store.Bot                        `json:"bot"`
@@ -210,7 +214,7 @@ func (d *Desktop) Action(r WebAction) (json.RawMessage, error) {
 		}
 		b, _ := a.bot(t.botID)
 		t.attachments, t.sendMode = r.Attachments, r.Mode
-		if !a.send(b, t, r.Text) {
+		if !a.sendReply(b, t, r.Text, r.ReplyTo) {
 			return nil, errors.New(a.statusOr("Enter a message or attach an image."))
 		}
 	case "stop":
@@ -231,6 +235,9 @@ func (d *Desktop) Action(r WebAction) (json.RawMessage, error) {
 		if err == nil && !exists {
 			a.selected, a.selectedThread, a.selectedRoom = r.Bot.ID, r.Bot.ID, ""
 		}
+		refresh = true
+	case "set-primary":
+		err = a.api.SetPrimaryBot(r.ID)
 		refresh = true
 	case "delete-bot":
 		err = a.api.DeleteBot(r.ID)
@@ -274,9 +281,7 @@ func (d *Desktop) Action(r WebAction) (json.RawMessage, error) {
 	case "approve":
 		err = a.api.Approve(r.BotID, r.ID, r.Decision)
 		if err == nil {
-			for _, t := range a.threads {
-				delete(t.approvals, r.ID)
-			}
+			a.dropApproval(r.BotID, r.ID)
 		}
 	case "settings":
 		result, err = a.api.Settings()

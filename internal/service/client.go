@@ -151,6 +151,11 @@ func (c *Client) Bots() (v []store.Bot, err error) { err = c.do("GET", "/v1/bots
 // SaveBot creates or updates a bot after validating its engine configuration.
 func (c *Client) SaveBot(v store.Bot) error { return c.do("PUT", "/v1/bots", v, nil) }
 
+// SetPrimaryBot designates the default point of contact.
+func (c *Client) SetPrimaryBot(id string) error {
+	return c.do("PUT", botPath(id)+"/primary", struct{}{}, nil)
+}
+
 // DeleteBot delegates removal and turn cancellation to the harness.
 func (c *Client) DeleteBot(id string) error { return c.do("DELETE", botPath(id), nil, nil) }
 
@@ -175,7 +180,24 @@ func (c *Client) WorkDir(id string) (v string, err error) {
 // Send submits a message and returns its recorded user entry. Replies arrive
 // through Watch. Mode is empty/default, queue, or steer.
 func (c *Client) Send(botID, text string, attachments []driver.Attachment, mode string) (v store.Message, err error) {
-	err = c.do("POST", botPath(botID)+"/send", sendRequest{text, attachments, mode}, &v)
+	return c.SubmitChat("bot", botID, harness.ChatInput{Text: text, Attachments: attachments, Mode: mode})
+}
+
+// SubmitChat keeps ordinary messages, quoted replies and steering on the
+// original conversation endpoint, including the legacy main bot route.
+func (c *Client) SubmitChat(scope, id string, in harness.ChatInput) (v store.Message, err error) {
+	var path string
+	switch scope {
+	case "bot":
+		path = botPath(id)
+	case "thread":
+		path = threadPath(id)
+	case "room":
+		path = roomPath(id)
+	default:
+		return v, errors.New("unknown chat scope")
+	}
+	err = c.do("POST", path+"/send", in, &v)
 	return
 }
 

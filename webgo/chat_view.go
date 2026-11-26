@@ -250,7 +250,7 @@ func (a *app) fold(u harness.Update) {
 		t.msgs, t.live, t.busy, t.answering, t.queued = u.Messages, u.Reply, u.Busy, u.Answering, u.Queued
 		t.approvals = map[string]*approvalCard{}
 		for _, req := range u.Approvals {
-			t.approvals[req.ID] = &approvalCard{request: req, botID: u.BotID}
+			t.approvals[approvalKey(u.BotID, req.ID)] = &approvalCard{request: req, botID: u.BotID}
 		}
 		return
 	}
@@ -275,12 +275,13 @@ func (a *app) fold(u harness.Update) {
 		if t.approvals == nil {
 			t.approvals = map[string]*approvalCard{}
 		}
-		if t.approvals[u.Approval.ID] == nil {
-			t.approvals[u.Approval.ID] = &approvalCard{request: *u.Approval, botID: u.BotID}
+		key := approvalKey(u.BotID, u.Approval.ID)
+		if t.approvals[key] == nil {
+			t.approvals[key] = &approvalCard{request: *u.Approval, botID: u.BotID}
 		}
 	}
 	if u.ResolvedApproval != "" {
-		delete(t.approvals, u.ResolvedApproval)
+		delete(t.approvals, approvalKey(u.BotID, u.ResolvedApproval))
 	}
 	if u.Error != "" {
 		a.status = u.Error
@@ -322,6 +323,10 @@ func (t *thread) add(m store.Message) {
 }
 
 func (a *app) send(b store.Bot, t *thread, text string) bool {
+	return a.sendReply(b, t, text, "")
+}
+
+func (a *app) sendReply(b store.Bot, t *thread, text, replyTo string) bool {
 	if meta, ok := a.threadMeta(t.id); ok && meta.Closed {
 		a.status = "This thread is closed."
 		return false
@@ -333,16 +338,14 @@ func (a *app) send(b store.Bot, t *thread, text string) bool {
 	if mode == "" {
 		mode = "queue"
 	}
-	var m store.Message
-	var err error
+	scope, id := "bot", b.ID
 	switch {
 	case t.roomID != "":
-		m, err = a.api.SendRoom(t.roomID, text, t.attachments)
+		scope, id, mode = "room", t.roomID, "queue"
 	case t.id != "" && t.id != b.ID:
-		m, err = a.api.SendThread(t.id, text, t.attachments, mode)
-	default:
-		m, err = a.api.Send(b.ID, text, t.attachments, mode)
+		scope, id = "thread", t.id
 	}
+	m, err := a.api.SubmitChat(scope, id, harness.ChatInput{Text: text, Attachments: t.attachments, Mode: mode, ReplyTo: replyTo})
 	if err != nil {
 		a.status = err.Error()
 		return false

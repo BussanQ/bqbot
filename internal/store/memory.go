@@ -11,17 +11,39 @@ import (
 	"unicode"
 )
 
-// Memory is a user-maintained note recalled in this conversation's context.
+// Memory is a note owned by one conversation or one bot.
 type Memory struct {
 	ID      string    `json:"id"`
 	Text    string    `json:"text"`
 	Created time.Time `json:"created"`
 }
 
+// BotMemoryPrefix distinguishes a bot's durable notes from its main chat,
+// which has the same ID. Earlier conversation notes keep their original scope.
+const BotMemoryPrefix = "bot:"
+
 func (s *Store) memoryPath(scopeID string) string {
+	if id, ok := strings.CutPrefix(scopeID, BotMemoryPrefix); ok {
+		return filepath.Join(s.dir, "memories", "bots", id+".json")
+	}
 	return filepath.Join(s.dir, "memories", scopeID+".json")
 }
 func (s *Store) scopeLocked(id string) error {
+	if botID, ok := strings.CutPrefix(id, BotMemoryPrefix); ok {
+		if !validID(botID) {
+			return errors.New("invalid bot memory scope")
+		}
+		bots, err := s.readBots()
+		if err != nil {
+			return err
+		}
+		for _, b := range bots {
+			if b.ID == botID {
+				return nil
+			}
+		}
+		return errors.New("bot not found")
+	}
 	if !validID(id) {
 		return errors.New("invalid memory scope")
 	}
@@ -51,14 +73,43 @@ func (s *Store) Memories(scopeID string) ([]Memory, error) {
 	return s.memoriesLocked(scopeID)
 }
 func (s *Store) SaveMemory(scopeID string, m Memory) error {
-	if !validID(m.ID) || strings.TrimSpace(m.Text) == "" || len(m.Text) > 8<<10 {
-		return errors.New("invalid memory")
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	notes, err := s.memoriesLocked(scopeID)
 	if err != nil {
 		return err
+	}
+	return s.writeMemoryLocked(scopeID, notes, m)
+}
+
+// Remember adds a deduplicated note or revises a specific existing note in
+// one scope. An edit racing with a deletion cannot recreate the deleted note.
+func (s *Store) Remember(scopeID, id, text string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	notes, err := s.memoriesLocked(scopeID)
+	if err != nil {
+		return "", err
+	}
+	text = strings.TrimSpace(text)
+	for _, note := range notes {
+		if id == "" && note.Text == text {
+			return note.ID, nil
+		}
+		if id == note.ID {
+			return id, s.writeMemoryLocked(scopeID, notes, Memory{ID: id, Text: text})
+		}
+	}
+	if id != "" {
+		return "", errors.New("memory not found")
+	}
+	id = NewID()
+	return id, s.writeMemoryLocked(scopeID, notes, Memory{ID: id, Text: text})
+}
+
+func (s *Store) writeMemoryLocked(scopeID string, notes []Memory, m Memory) error {
+	if !validID(m.ID) || strings.TrimSpace(m.Text) == "" || len(m.Text) > 8<<10 {
+		return errors.New("invalid memory")
 	}
 	m.Text = strings.TrimSpace(m.Text)
 	found := false
@@ -114,6 +165,26 @@ func (s *Store) Recall(scopeID, query string) ([]Memory, error) {
 	if err != nil {
 		return nil, err
 	}
+	return rankMemories(notes, query), nil
+}
+
+// RecallForTurn applies one size budget to the current bot's notes and
+// the local transcript's notes. Peers' private notes are never loaded.
+func (s *Store) RecallForTurn(botID, scopeID, query string) ([]Memory, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	local, err := s.memoriesLocked(scopeID)
+	if err != nil {
+		return nil, err
+	}
+	own, err := s.memoriesLocked(BotMemoryPrefix + botID)
+	if err != nil {
+		return nil, err
+	}
+	return rankMemories(append(local, own...), query), nil
+}
+
+func rankMemories(notes []Memory, query string) []Memory {
 	terms := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) })
 	score := func(m Memory) int {
 		n := 0
@@ -144,7 +215,7 @@ func (s *Store) Recall(scopeID, query string) ([]Memory, error) {
 		out = append(out, m)
 		size += len(m.Text)
 	}
-	return out, nil
+	return out
 }
 
 // SearchResult locates the matching message in its original conversation.

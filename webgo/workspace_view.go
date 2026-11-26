@@ -121,6 +121,12 @@ func (a *app) threadTitleFor(t store.Thread) string {
 func (a *app) selectFirstVisible() {
 	a.selected, a.selectedThread, a.selectedRoom = "", "", ""
 	for _, b := range a.bots {
+		if b.Primary && !b.Hidden {
+			a.selected = b.ID
+			return
+		}
+	}
+	for _, b := range a.bots {
 		if !b.Hidden {
 			a.selected = b.ID
 			return
@@ -128,6 +134,10 @@ func (a *app) selectFirstVisible() {
 	}
 }
 func (a *app) selectThread(t store.Thread) {
+	if t.RoomID != "" {
+		a.selectRoom(t.RoomID)
+		return
+	}
 	a.selected, a.selectedThread, a.selectedRoom = t.BotID, t.ID, ""
 	a.highlightID = ""
 	a.thread(t.ID).unread = 0
@@ -510,7 +520,7 @@ func (a *app) foldRoom(u harness.Update) {
 			}
 		}
 		for _, req := range u.Approvals {
-			t.approvals[req.ID] = &approvalCard{request: req, botID: u.BotID}
+			t.approvals[approvalKey(u.BotID, req.ID)] = &approvalCard{request: req, botID: u.BotID}
 		}
 		delete(t.lives, source)
 	}
@@ -522,10 +532,10 @@ func (a *app) foldRoom(u harness.Update) {
 		t.pendingMessages = slices.DeleteFunc(t.pendingMessages, func(m store.Message) bool { return m.ID == u.User.ID })
 	}
 	if u.Approval != nil {
-		t.approvals[u.Approval.ID] = &approvalCard{request: *u.Approval, botID: u.BotID}
+		t.approvals[approvalKey(u.BotID, u.Approval.ID)] = &approvalCard{request: *u.Approval, botID: u.BotID}
 	}
 	if u.ResolvedApproval != "" {
-		delete(t.approvals, u.ResolvedApproval)
+		delete(t.approvals, approvalKey(u.BotID, u.ResolvedApproval))
 	}
 	t.active[source] = u.Busy
 	if u.Done {

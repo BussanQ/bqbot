@@ -15,3 +15,9 @@ test("only ambiguous room member names use a routing ID", () => {
   assert.deepEqual(members.map((bot) => mentionToken(bot, members)),
     ["审阅", "member-1", "member-2", "member-3", "Joanne", "Jo"]);
 });
+
+test("a member named everyone can still be addressed individually", () => {
+  const members = [{ id: "everyone", name: "Everyone" }, { id: "writer", name: "所有人" }];
+  assert.equal(mentionToken(members[0], members), "{everyone}");
+  assert.equal(mentionToken(members[1], members), "writer");
+});
