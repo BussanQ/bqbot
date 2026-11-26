@@ -6,6 +6,7 @@ export const workspaceFilesMarkup = `
       <button type="button" class="secondary" data-files-refresh>刷新</button>
       <button type="button" class="secondary" data-files-upload>上传文件</button>
     </div>
+    <div class="file-columns" aria-hidden="true"><span>名称</span><span>大小 / 类型</span><span>操作</span></div>
     <div class="file-list" data-files-list></div>
     <p class="form-help" role="status" data-files-status></p>
   </section>`;

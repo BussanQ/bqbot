@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -156,6 +157,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, page)
 		return
 	}
+	if r.Method == "GET" && r.URL.Path == "/app.css" {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		io.WriteString(w, pageStyle)
+		return
+	}
 	if r.Method == "GET" && r.URL.Path == "/app.js" {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		io.WriteString(w, script)
@@ -278,11 +284,16 @@ func (g *Gateway) pair(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, struct{}{})
 }
 
-const page = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>bqbot 远程聊天</title><body><h1>bqbot</h1><p>仅访问桌面授权的伙伴。工具审批请在桌面处理。</p><form id="pair"><label>配对码 <input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><button>配对</button></form><section id="chat" hidden><label>伙伴 <select id="bots"></select></label><div id="messages" aria-live="polite"></div><form id="send"><label>消息 <textarea name="text" required maxlength="16000"></textarea></label><button>发送</button></form><button id="logout">断开设备</button></section><p id="status" role="status"></p><script src="/app.js"></script></body></html>`
+//go:embed page.html
+var page string
+
+//go:embed page.css
+var pageStyle string
+
 const script = `const $=id=>document.getElementById(id);
 async function call(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});if(!r.ok)throw Error(r.status===401?'请重新配对':r.status===403?'此伙伴未授权':'请求失败');return r.json();}
 function fail(e){$('status').textContent=e.message;}
-async function refresh(){const id=$('bots').value;if(!id)return;const messages=await call('/transcript?bot='+encodeURIComponent(id));if($('bots').value!==id)return;$('messages').replaceChildren(...messages.map(m=>{const p=document.createElement('p');p.textContent=(m.role==='user'?'你：':'伙伴：')+m.text;return p;}));}
+async function refresh(){const id=$('bots').value;if(!id)return;const messages=await call('/transcript?bot='+encodeURIComponent(id));if($('bots').value!==id)return;$('messages').replaceChildren(...messages.map(m=>{const p=document.createElement('p');const mine=m.role==='user'&&!m.from;p.classList.toggle('own',mine);p.textContent=(m.from||(mine?'你':'伙伴'))+'：'+m.text;return p;}));}
 async function connect(){const bots=await call('/bots');$('bots').replaceChildren(...bots.map(b=>{const o=document.createElement('option');o.value=b.id;o.textContent=b.name;return o;}));$('pair').hidden=true;$('chat').hidden=false;await refresh();}
 $('pair').onsubmit=async e=>{e.preventDefault();try{await call('/pair',{code:e.target.code.value});e.target.reset();await connect();$('status').textContent='已连接';}catch(e){fail(e);}};
 $('send').onsubmit=async e=>{e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;try{await call('/send',{bot:$('bots').value,text:e.target.text.value});e.target.reset();await refresh();}catch(e){fail(e);}finally{button.disabled=false;}};

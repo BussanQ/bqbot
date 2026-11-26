@@ -34,6 +34,15 @@ export function createVoiceUI({ bridge, openDialog, field, dialogActions, notify
       settings = config;
       notify("语音设置已保存");
     });
+    const form = document.querySelector("#dialog-body form");
+    const showProviderFields = () => {
+      const provider = form.elements.provider.value;
+      form.elements.url.closest("label").hidden = provider !== "chatterbox";
+      form.elements.key_env.closest("label").hidden = provider === "say";
+      form.elements.model.closest("label").hidden = provider === "say";
+    };
+    form.elements.provider.onchange = showProviderFields;
+    showProviderFields();
     document.getElementById("dialog-body").onclick = run(async (event) => {
       const target = event.target.closest("[data-voice]");
       if (!target || target.disabled) return;

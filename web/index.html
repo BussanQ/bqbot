@@ -17,8 +17,7 @@
       <aside class="sidebar" aria-label="工作空间导航">
         <div class="window-space" aria-hidden="true"></div>
         <div class="brand">
-          <span class="brand-mark"><i></i><i></i><i></i><i></i></span
-          ><span>bqbot<span class="brand-dot">.</span></span>
+          <span class="brand-mark" aria-hidden="true">bq</span><span>bqbot</span>
         </div>
         <button class="search-trigger" id="search">
           <span data-icon="search"></span><span>搜索所有对话</span
@@ -49,13 +48,13 @@
         </div>
         <div class="sidebar-bottom">
           <button id="settings" class="footer-button">
-            <span data-icon="settings"></span>引擎设置</button
+            <span data-icon="settings"></span>设置</button
           ><button class="icon-button" id="theme" aria-label="切换主题">
             <span data-icon="sun"></span>
           </button>
         </div>
         <div class="local-status">
-          <span class="status-dot"></span>本地工作空间<span>由你掌控</span>
+          <span class="status-dot"></span>本地工作空间
         </div>
       </aside>
       <main class="main-panel">
@@ -109,7 +108,7 @@
                 <div id="mention-members" class="mention-members" role="listbox" aria-label="群聊成员" hidden></div>
                 <div id="reply-draft" class="reply-draft" hidden>
                   <div><strong id="reply-author"></strong><span id="reply-excerpt"></span></div>
-                  <button type="button" class="icon-button" id="cancel-reply" aria-label="取消引用" title="取消引用"><span data-icon="close"></span></button>
+                  <button type="button" class="close-button" id="cancel-reply" aria-label="取消引用" title="取消引用"><span data-icon="close"></span></button>
                 </div>
                 <div id="attachments" class="attachments"></div>
                 <textarea
@@ -188,9 +187,21 @@
           <span data-icon="close"></span>
         </button>
       </div>
-      <div class="dialog-content">
-        <div id="dialog-body"></div>
-        <p id="dialog-error" class="form-error" role="alert" hidden></p>
+      <div class="dialog-shell">
+        <nav id="settings-nav" aria-label="设置分类" hidden>
+          <button type="button" data-engine-home><span data-icon="settings"></span>Agent 引擎</button>
+          <button type="button" data-routing><span data-icon="route"></span>群聊路由</button>
+          <button type="button" data-tools-home><span data-icon="tool"></span>工具与自动化</button>
+          <button type="button" data-computer-home><span data-icon="monitor"></span>伙伴的电脑</button>
+          <button type="button" data-voice-home><span data-icon="mic"></span>语音与通话</button>
+          <button type="button" data-team-home><span data-icon="users"></span>团队与分享</button>
+          <button type="button" data-remote-home><span data-icon="phone"></span>远程访问</button>
+          <button type="button" data-update><span data-icon="refresh"></span>检查更新</button>
+        </nav>
+        <div class="dialog-content">
+          <div id="dialog-body"></div>
+          <p id="dialog-error" class="form-error" role="alert" hidden></p>
+        </div>
       </div>
     </dialog>
     <div id="toast" class="toast" role="status" hidden></div>

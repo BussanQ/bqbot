@@ -1,3 +1,4 @@
+import { installSelectMenus } from "./select-menu.js";
 import { createMentionPicker } from "./mentions.js";
 import { createModelPicker } from "./model-picker.js";
 import { escapeHTML as esc, markdown } from "./markdown.js";
@@ -56,6 +57,7 @@ const paths = {
 const icon = (name) =>
   `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name] || paths.chat}"/></svg>`;
 const $ = (id) => document.getElementById(id);
+installSelectMenus();
 for (const el of document.querySelectorAll("[data-icon]"))
   el.innerHTML = icon(el.dataset.icon);
 const bridge = (method, ...args) => {
@@ -96,7 +98,7 @@ const scope = (c) => ({
   scope: c.room_id ? "room" : "thread",
 });
 const avatar = (b = {}, large = false) =>
-  `<span class="avatar${large ? " large" : ""}" data-engine="${esc(b.engine || "echo")}">${esc(b.avatar || (b.name || "B").slice(0, 1).toUpperCase())}</span>`;
+  `<span class="avatar${large ? " large" : ""}" data-engine="${esc(b.engine || "echo")}">${esc(b.avatar || (b.engine === "bqbot" && b.name === "bqbot" ? "bq" : (b.name || "B").slice(0, 1).toUpperCase()))}</span>`;
 const niceTitle = (t) =>
   t.title === "Main" ? "默认对话" : t.title || "新对话";
 const time = (at) =>
@@ -237,7 +239,7 @@ function renderNavigation() {
         (r) =>
           `<button class="room-row ${state.conversation?.room_id === r.id ? "selected" : ""}" data-room="${esc(r.id)}">${icon("hash")}<span class="agent-label">${esc(r.name)}</span>${state.unread["room:" + r.id] ? '<span class="nav-dot"></span>' : ""}</button>`,
       )
-      .join("") || '<p class="nav-empty">让多位伙伴一起参与讨论。</p>';
+      .join("") || '<p class="nav-empty">暂无协作空间</p>';
   $("show-hidden").textContent = showHidden
     ? "收起隐藏伙伴"
     : "显示已隐藏的伙伴";
@@ -272,11 +274,18 @@ function renderWelcome() {
   if (!empty) return;
   if (!c) {
     if (!$("welcome").querySelector("[data-agent-directory]"))
-      $("welcome").innerHTML = `<div class="welcome-emblem">${icon("chat")}</div><h2>选择 Agent，<em>开始对话</em></h2><p>选择这位伙伴使用的 Agent。还没安装 CLI，也可以用 Echo 试聊。</p><div data-agent-directory></div>`;
+      $("welcome").innerHTML = `<div class="welcome-emblem">${icon("chat")}</div><h2>选择 Agent</h2><p>选择伙伴使用的引擎，也可以用 Echo 离线试聊。</p><div data-agent-directory></div>`;
     return;
   }
   $("welcome").innerHTML =
-    `<div class="welcome-emblem">${icon("spark")}</div><span class="eyebrow">A LITTLE SPACE FOR BIG IDEAS</span><h2>${b || r ? "新的对话，" : "你好，"}<br><em>${b || r ? "从一个想法开始。" : "让好想法发生。"}</em></h2><p>${r ? `这里是 ${esc(r.name)}。让不同的视角，在同一处相遇。` : b ? `和 ${esc(b.name)} 一起写作、探索、构建。<br>不必想得完整，从你此刻的问题开始。` : "把你信任的 AI 伙伴聚在一起。<br>一个安静、专注、属于你的工作空间。"}</p><div class="suggestions"><button class="suggestion" data-prompt="帮我梳理一个想法。请先问我几个问题，了解我的目标和目前的思路。">${icon("leaf")}<strong>整理一个想法</strong><small>让零散的灵感，有了方向</small></button><button class="suggestion" data-prompt="帮我写一份清晰、自然的内容。请先了解我的主题、读者和希望表达的观点。">${icon("pen")}<strong>一起写点什么</strong><small>把心里的话，好好说出来</small></button><button class="suggestion" data-prompt="帮我分析一个代码问题。请先询问技术栈、预期行为和我遇到的问题。">${icon("code")}<strong>解决一个问题</strong><small>从复杂的问题，找到下一步</small></button></div><div class="welcome-footnote">${icon("lock")}对话保存在本机 · 模型请求由所选引擎处理</div>`;
+    `<div class="welcome-emblem" aria-hidden="true">${r ? icon("users") : "bq"}</div>
+      <h2>${r ? esc(r.name) : "与 " + esc(b?.name || "伙伴") + " 对话"}</h2>
+      <p>${r ? "输入 @ 指定伙伴，或发给整个群聊。" : "发送消息，或选择一个任务开始。"}</p>
+      <div class="suggestions">
+        <button class="suggestion" data-prompt="帮我梳理一个想法。请先问我几个问题，了解我的目标和目前的思路。">${icon("spark")}<strong>梳理想法</strong><small>明确目标与下一步</small></button>
+        <button class="suggestion" data-prompt="帮我写一份清晰、自然的内容。请先了解我的主题、读者和希望表达的观点。">${icon("pen")}<strong>起草内容</strong><small>从提纲开始写作</small></button>
+        <button class="suggestion" data-prompt="帮我分析一个代码问题。请先询问技术栈、预期行为和我遇到的问题。">${icon("code")}<strong>分析代码</strong><small>定位问题与原因</small></button>
+      </div>`;
 }
 function toolLinesHTML(message) {
   if (!message.tools?.length) return "";
@@ -422,7 +431,7 @@ function renderComposer() {
   $("attachments").innerHTML = (imageDrafts.get(conversationKey) || [])
     .map(
       (a, i) =>
-        `<div class="attachment"><img src="data:${esc(a.mime)};base64,${esc(a.data)}" alt="${esc(a.name)}"><button data-remove-image="${i}" aria-label="移除 ${esc(a.name)}">×</button></div>`,
+        `<div class="attachment"><img src="data:${esc(a.mime)};base64,${esc(a.data)}" alt="${esc(a.name)}"><button type="button" class="close-button" data-remove-image="${i}" aria-label="移除 ${esc(a.name)}">${icon("close")}</button></div>`,
     )
     .join("");
 }
@@ -463,7 +472,7 @@ function renderInspector() {
       .catch(() => workDirs.delete(b.id));
   }
   $("inspector").innerHTML =
-    `<div class="section-label"><span>${r ? "空间详情" : "关于这位伙伴"}</span><button class="close-button" data-hide-details aria-label="关闭详情" title="关闭详情">${icon("close")}</button></div>${r ? `<span class="avatar large">${icon("hash")}</span>` : avatar(b, true)}<h3>${esc(r?.name || b?.name)}</h3><p>${esc(r?.instructions || b?.persona || "随时准备好，和你一起把事情做好。")}</p><div class="section-label">${r ? "协作配置" : "运行配置"}</div><div class="detail-row"><span>${r ? "负责人" : "引擎"}</span><strong>${esc(r ? botByID(r.lead_id)?.name : agentName(b?.engine))}</strong></div><div class="detail-row"><span>${r ? "参与伙伴" : "模型"}</span><strong>${esc(r ? r.members.map((id) => botByID(id)?.name || id).join("、") : b?.model || "默认模型")}</strong></div><div class="detail-row"><span>消息</span><strong>${c.messages?.length || 0} 条</strong></div>${!r ? `${hasTools(b?.engine) ? `<div class="detail-row"><span>工具权限</span><strong>${{ ask: "逐次询问", "auto-edit": "自动编辑", "full-auto": "完全自动" }[b?.approval_mode || "ask"] || "逐次询问"}</strong></div>` : ""}${workDirs.get(b?.id) ? `<div class="detail-row"><span>工作目录</span><strong>${esc(workDirs.get(b.id))}</strong></div>` : ""}` : ""}<hr><button class="detail-action" data-edit>${icon("settings")}编辑${r ? "空间" : "伙伴"}</button><button class="detail-action" data-memories>${icon("memory")}对话记忆</button>${!r ? `<button class="detail-action" data-folder>${icon("folder")}打开工作目录</button><button class="detail-action" data-new-thread>${icon("compose")}新建对话</button>` : ""}`;
+    `<div class="section-label"><span>${r ? "空间详情" : "关于这位伙伴"}</span><button class="close-button" data-hide-details aria-label="关闭详情" title="关闭详情">${icon("close")}</button></div>${r ? `<span class="avatar large">${icon("hash")}</span>` : avatar(b, true)}<h3>${esc(r?.name || b?.name)}</h3><p>${esc(r?.instructions || b?.persona || "")}</p><div class="section-label">${r ? "协作配置" : "运行配置"}</div><div class="detail-row"><span>${r ? "负责人" : "引擎"}</span><strong>${esc(r ? botByID(r.lead_id)?.name : agentName(b?.engine))}</strong></div><div class="detail-row"><span>${r ? "参与伙伴" : "模型"}</span><strong>${esc(r ? r.members.map((id) => botByID(id)?.name || id).join("、") : b?.model || "默认模型")}</strong></div><div class="detail-row"><span>消息</span><strong>${c.messages?.length || 0} 条</strong></div>${!r ? `${hasTools(b?.engine) ? `<div class="detail-row"><span>工具权限</span><strong>${{ ask: "逐次询问", "auto-edit": "自动编辑", "full-auto": "完全自动" }[b?.approval_mode || "ask"] || "逐次询问"}</strong></div>` : ""}${workDirs.get(b?.id) ? `<div class="detail-row"><span>工作目录</span><strong>${esc(workDirs.get(b.id))}</strong></div>` : ""}` : ""}<hr><button class="detail-action" data-edit>${icon("settings")}编辑${r ? "空间" : "伙伴"}</button><button class="detail-action" data-memories>${icon("memory")}对话记忆</button>${!r ? `<button class="detail-action" data-folder>${icon("folder")}打开工作目录</button><button class="detail-action" data-new-thread>${icon("compose")}新建对话</button>` : ""}`;
 }
 
 function field(label, name, value = "", options = {}) {
@@ -513,14 +522,6 @@ function openDialog(title, body, onSubmit) {
     form?.isConnected && !form.hasAttribute("data-type-form") && form.querySelector("input,textarea,select")?.focus(),
   );
 }
-// Settings shortcuts reuse the grouped menu card; attributes are fixed literals.
-const settingsLinks = (items) =>
-  `<section class="menu-group settings-links"><h3>更多设置</h3><div class="menu-items">${items
-    .map(
-      ([attr, name, label, help]) =>
-        `<button type="button" ${attr}>${icon(name)}<span><strong>${label}</strong><small>${help}</small></span>${icon("next")}</button>`,
-    )
-    .join("")}</div></section>`;
 const dialogActions = (label) =>
   `<div class="dialog-actions"><button type="button" class="secondary" data-cancel>取消</button><button type="submit" class="primary">${label}</button></div>`;
 function openAgentPicker() {
@@ -566,7 +567,7 @@ function openThread() {
   const b = currentBot();
   if (!b) return;
   openDialog(
-    "开启一段新对话",
+    "新建对话",
     `<form><p class="form-help">与 ${esc(b.name)} 开始独立的上下文，原有对话会保留。</p>${field("对话名称", "title", "", { required: true, max: 120, placeholder: "这次想聊些什么？" })}${dialogActions("新建对话")}</form>`,
     (data) =>
       mutate({ kind: "create-thread", bot_id: b.id, text: data.get("title") }),
@@ -579,8 +580,8 @@ function openRoom(r) {
   }
   const original = r ? structuredClone(r) : { members: [], reply_mode: "lead" };
   openDialog(
-    r ? "编辑协作空间" : "让伙伴们一起协作",
-    `<form><span class="form-help">参与伙伴</span>${state.bots.map((b) => `<label class="check-label"><input type="checkbox" name="members" value="${esc(b.id)}" ${original.members.includes(b.id) ? "checked" : ""}>${esc(b.name)} <span class="form-help">${esc(b.engine)}</span></label>`).join("")}${field("空间名称", "name", original.name, { max: 120, placeholder: "留空时使用成员名称" })}<div class="form-row">${field("负责人", "lead_id", "", { select: [] })}${field(
+    r ? "编辑协作空间" : "创建群聊",
+    `<form><fieldset class="member-picker"><legend>参与伙伴</legend><div class="member-options">${state.bots.map((b) => `<label class="check-label"><input type="checkbox" name="members" value="${esc(b.id)}" ${original.members.includes(b.id) ? "checked" : ""}>${avatar(b)}<span>${esc(b.name)}<br><small>${esc(agentName(b.engine))}</small></span></label>`).join("")}</div></fieldset>${field("空间名称", "name", original.name, { max: 120, placeholder: "留空时使用成员名称" })}<div class="form-row">${field("负责人", "lead_id", "", { select: [] })}${field(
       "优先发言",
       "reply_mode",
       original.reply_mode,
@@ -626,15 +627,7 @@ async function openSettings(preferred, fromPicker = false) {
   }) : "";
   openDialog(
     preferred ? `配置 ${agentName(preferred)}` : "引擎设置",
-    `<form>${select}<div id="engine-settings"></div>${preferred ? "" : settingsLinks([
-      ["data-routing", "route", "群聊决策模型", "选择群聊中优先发言的伙伴"],
-      ["data-tools-home", "tool", "工具与自动化", "MCP 工具、定时任务与触发器"],
-      ["data-computer-home", "monitor", "伙伴的电脑", "本机控制、云桌面与 VM"],
-      ["data-voice-home", "mic", "语音与通话", "听写、朗读和语音通话"],
-      ["data-team-home", "users", "团队与分享", "导入、导出伙伴团队"],
-      ["data-remote-home", "phone", "手机与远程访问", "在其他设备上继续对话"],
-      ["data-update", "refresh", "检查更新", "获取 bqbot 的新版本"],
-    ])}
+    `<form>${select}<div id="engine-settings"></div>
       ${fromPicker ? '<div class="dialog-actions"><button type="button" class="secondary" data-back-agents>返回列表</button><button type="submit" class="primary">保存并重新检测</button></div>' : selected ? dialogActions(preferred ? "保存并重新检测" : "保存设置") : ""}</form>`,
     async () => {
       keep();
@@ -644,6 +637,10 @@ async function openSettings(preferred, fromPicker = false) {
       notify("引擎设置已保存");
     },
   );
+  $("settings-nav").hidden = !!preferred;
+  for (const button of $("settings-nav").children) {
+    button.setAttribute("aria-current", button.hasAttribute("data-engine-home") ? "page" : "false");
+  }
   const form = $("dialog-body").querySelector("form");
   const keep = () => {
     if (!selected) return;
@@ -873,6 +870,7 @@ function openMenu() {
   });
 }
 function openSearch() {
+  $("settings-nav").hidden = true;
   openDialog(
     "搜索对话",
     `<form><div class="form-row" style="grid-template-columns:1fr auto"><input name="query" aria-label="搜索关键词" placeholder="搜索想法、问题或关键词…" required maxlength="512"><button class="primary" type="submit">搜索</button></div></form><div id="search-results"><p class="form-help">在所有伙伴、协作空间和已关闭对话中查找。</p></div>`,
@@ -1074,6 +1072,7 @@ $("close-dialog").onclick = () => $("dialog").close();
 $("dialog").addEventListener("close", () => {
   if (!$("dialog").open) {
     computerUI.shutdown();
+    $("settings-nav").hidden = true;
     syncAgentFields = null;
     dialogGeneration++;
     $("dialog-body").onclick = null;
@@ -1081,13 +1080,28 @@ $("dialog").addEventListener("close", () => {
 });
 $("dialog").addEventListener("click", (e) => {
   if (e.target.closest("[data-cancel]")) $("dialog").close();
-  if (e.target.closest("[data-routing]")) openRouting().catch(showError);
-  if (e.target.closest("[data-tools-home]")) toolsUI.home().catch(showError);
-  if (e.target.closest("[data-remote-home]")) remoteUI.home().catch(showError);
-  if (e.target.closest("[data-team-home]")) teamUI.home().catch(showError);
-  if (e.target.closest("[data-voice-home]")) voiceUI.home().catch(showError);
-  if (e.target.closest("[data-computer-home]")) computerUI.home().catch(showError);
-  if (e.target.closest("[data-update]")) bridge("CheckForUpdates").catch(showError);
+});
+$("settings-nav").onclick = run(async (e) => {
+  const button = e.target.closest("button");
+  if (!button) return;
+  const nav = $("settings-nav");
+  const pages = {
+    engineHome: openSettings, routing: openRouting, toolsHome: toolsUI.home,
+    computerHome: computerUI.home, voiceHome: voiceUI.home, teamHome: teamUI.home,
+    remoteHome: remoteUI.home, update: () => bridge("CheckForUpdates"),
+  };
+  const key = Object.keys(button.dataset)[0];
+  if (!pages[key]) return;
+  nav.inert = true;
+  try {
+    computerUI.shutdown();
+    await pages[key]();
+    if (key !== "update") {
+      for (const item of nav.children) item.setAttribute("aria-current", item === button ? "page" : "false");
+    }
+  } finally {
+    nav.inert = false;
+  }
 });
 $("welcome").onclick = (e) => {
   const el = e.target.closest("[data-prompt]");

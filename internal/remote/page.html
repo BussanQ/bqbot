@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>bqbot 远程聊天</title>
+    <link rel="stylesheet" href="/app.css">
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header><span class="mark" aria-hidden="true">bq</span><strong>bqbot</strong><span>远程聊天</span></header>
+    <main>
+      <form id="pair">
+        <h1>连接到 bqbot</h1>
+        <p>在桌面的「设置 → 远程访问」获取配对码。</p>
+        <label>配对码<input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>
+        <button>配对设备</button>
+      </form>
+      <section id="chat" hidden>
+        <div class="chat-head"><label>伙伴<select id="bots"></select></label><button id="logout" type="button">断开设备</button></div>
+        <div id="messages" role="log" aria-label="聊天记录"></div>
+        <form id="send"><label>消息<textarea name="text" required maxlength="16000" rows="2" placeholder="给当前伙伴发消息…"></textarea></label><button>发送</button></form>
+        <small>工具审批请在桌面处理。</small>
+      </section>
+      <p id="status" role="status"></p>
+    </main>
+  </body>
+</html>
