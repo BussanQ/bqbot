@@ -1,6 +1,7 @@
 import { installSelectMenus } from "./select-menu.js";
 import { createMentionPicker } from "./mentions.js";
 import { createModelPicker } from "./model-picker.js";
+import { attachmentsHTML, bindChatMedia } from "./chat-media.js";
 import { escapeHTML as esc, markdown } from "./markdown.js";
 import { createToolsUI } from "./tools.js";
 import { createRemoteUI } from "./remote.js";
@@ -42,11 +43,13 @@ const paths = {
   archive: "M4 8h16v13H4zM2 3h20v5H2zM9 12h6",
   user: "M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8M4 21v-3a8 5 0 0 1 16 0v3",
   monitor: "M3 4h18v12H3zM8 20h8M12 16v4",
+  sound: "M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14",
   mic: "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3M5 11a7 7 0 0 0 14 0M12 18v3",
   users: "M9 4a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7M2 20v-1a6 5 0 0 1 14 0v1M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6 5 0 0 1 4 5v1",
   phone: "M7 2h10v20H7zM11 18h2",
   call: "M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2",
   mute: "M11 5 6 9H3v6h3l5 4zM16 9l5 6M21 9l-5 6",
+  attachment: "m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9m-6 12 8-8",
   image: "M4 4h16v16H4zM9 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3M20 15l-5-5L5 20",
   refresh: "M20 11a8 8 0 1 0-2 6M20 5v6h-6",
   tool: "M14 6a4 4 0 0 0 5 5l-9 9a2 2 0 0 1-3-3l9-9a4 4 0 0 1-2-2M15 3l2 2",
@@ -93,6 +96,10 @@ const currentMeta = () =>
   Object.values(state.threads || {})
     .flatMap((x) => x || [])
     .find((t) => t.id === state.conversation?.id);
+const chatMedia = bindChatMedia({
+  messages: $("messages"), pending: $("pending"), viewer: $("image-viewer"),
+  findMessage: (id) => state.conversation?.messages?.find(m => m.id === id),
+});
 const scope = (c) => ({
   id: c.room_id || c.id,
   scope: c.room_id ? "room" : "thread",
@@ -173,6 +180,7 @@ function render() {
     key = c?.id || "",
     changed = key !== conversationKey;
   if (changed) {
+    chatMedia.reset();
     mentions.close();
     conversationKey = key;
     $("send-mode").value = "queue";
@@ -303,7 +311,7 @@ function messageAuthor(m) {
   return botByID(m.bot_id)?.name || (!currentRoom() && currentBot()?.name) || "伙伴";
 }
 function messageExcerpt(m) {
-  const text = m.text?.trim() || (m.attachments?.length ? "[图片] " + (m.attachments[0].name || "") : m.tools?.[0] || "");
+  const text = m.text?.trim() || (m.attachments?.length ? (m.attachments[0].mime === "application/octet-stream" ? "[文件] " : "[图片] ") + (m.attachments[0].name || "") : m.tools?.[0] || "");
   return Array.from(text.replace(/\s+/gu, " ")).slice(0, 160).join("");
 }
 function messageHTML(m) {
@@ -315,25 +323,13 @@ function messageHTML(m) {
   const quote = ref ? `<button class="message-quote" data-jump-message="${esc(ref.id)}" title="查看原消息"><strong>${esc(ref.author || "你")}</strong><span>${esc(ref.text)}</span></button>` : "";
   const reply = !state.conversation?.closed && (m.text || m.attachments?.length || m.tools?.length)
     ? `<button class="icon-button" data-reply-message="${esc(m.id)}" aria-label="回复这条消息" title="回复这条消息">${icon("reply")}</button>` : "";
-  return `${human ? `<span class="avatar">${icon("user")}</span>` : avatar(b)}<div class="message-content"><div class="message-heading"><strong>${esc(author)}</strong>${destination}<time>${time(m.at)}</time>${reply}<button class="icon-button" data-copy-message="${esc(m.id)}" aria-label="复制消息">${icon("copy")}</button>${m.role === "assistant" ? `<button class="model-button" data-speak-message="${esc(m.id)}" aria-label="朗读这条回复">朗读</button>` : ""}</div>${quote}<div class="markdown">${markdown(m.text)}</div>${messageImagesHTML(m.attachments)}${toolLinesHTML(m)}</div>`;
-}
-function messageImagesHTML(images = []) {
-  const screenshots = images.filter((a) => a.name?.startsWith("computer-"));
-  const attachments = images.filter((a) => !a.name?.startsWith("computer-"));
-  return imagesHTML(attachments) + (screenshots.length ? `<details class="computer-screenshots"><summary>电脑截图 · ${screenshots.length} 张</summary>${imagesHTML(screenshots)}</details>` : "");
-}
-function imagesHTML(images) {
-  return `<div class="message-images">${(images || [])
-    .filter(
-      (a) =>
-        /^image\/(png|jpeg|gif|webp)$/.test(a.mime) &&
-        /^[A-Za-z0-9+/=\s]+$/.test(a.data),
-    )
-    .map(
-      (a) =>
-        `<img src="data:${esc(a.mime)};base64,${esc(a.data)}" alt="${esc(a.name)}" loading="lazy">`,
-    )
-    .join("")}</div>`;
+  const speak = m.role === "assistant" ? `<button class="icon-button" data-speak-message="${esc(m.id)}" aria-label="朗读回复" title="朗读回复">${icon("sound")}</button>` : "";
+  const inlineImages = new Set();
+  const content = markdown(m.text, {attachments: m.attachments, loadedImages: chatMedia.loadedImages, inlineImages});
+  return `${human ? `<span class="avatar">${icon("user")}</span>` : avatar(b)}<div class="message-content">
+    <div class="message-heading"><strong>${esc(author)}</strong>${destination}<time>${time(m.at)}</time>
+    <div class="message-actions">${reply}<button class="icon-button" data-copy-message="${esc(m.id)}" aria-label="复制消息" title="复制消息">${icon("copy")}</button>${speak}</div></div>
+    ${quote}<div class="markdown">${content}</div>${attachmentsHTML(m.attachments, {inlineImages})}${toolLinesHTML(m)}</div>`;
 }
 function renderMessages(changed) {
   const c = state.conversation,
@@ -352,8 +348,12 @@ function renderMessages(changed) {
         el.dataset.id = m.id;
       }
       existing.delete(m.id);
-      const html = messageHTML(m);
-      if (el._html !== html) {
+      const signature = JSON.stringify([{...m, attachments: undefined}, messageAuthor(m), !!c.closed]);
+      const previous = el._attachments || [], current = m.attachments || [];
+      if (el._signature !== signature || previous.length !== current.length ||
+          current.some((a, i) => a.name !== previous[i].name || a.mime !== previous[i].mime || a.data !== previous[i].data)) {
+        const disclosure = [...el.querySelectorAll(".html-source, .chat-document")].map(d => d.open);
+        const offsets = [...el.querySelectorAll(".table-wrap, .math-display")].map(d => d.scrollLeft);
         const toolsOpen = el.querySelector(".tool-lines")?.open;
         const screenshotsOpen = el.querySelector(".computer-screenshots")?.open;
         el.className =
@@ -363,8 +363,11 @@ function renderMessages(changed) {
             : m.role === "error"
               ? "error"
               : "assistant");
-        el.innerHTML = html;
-        el._html = html;
+        el.innerHTML = messageHTML(m);
+        el._signature = signature;
+        el._attachments = current;
+        el.querySelectorAll(".html-source, .chat-document").forEach((d, i) => { if (disclosure[i]) d.open = true; });
+        el.querySelectorAll(".table-wrap, .math-display").forEach((d, i) => { if (offsets[i]) d.scrollLeft = offsets[i]; });
         if (toolsOpen) el.querySelector(".tool-lines")?.setAttribute("open", "");
         if (screenshotsOpen) el.querySelector(".computer-screenshots")?.setAttribute("open", "");
       }
@@ -376,7 +379,7 @@ function renderMessages(changed) {
       .filter((p) => !messages.some((m) => m.id === p.id))
       .map(
         (p) =>
-          `<div class="pending-message"><small>已排队</small>${esc(p.text)}${imagesHTML(p.attachments)}</div>`,
+          `<div class="pending-message"><small>已排队</small>${esc(p.text)}${attachmentsHTML(p.attachments, {pending: true})}</div>`,
       )
       .join("");
     if (stick) requestAnimationFrame(bottom);
@@ -432,13 +435,14 @@ function renderComposer() {
   $("attachments").innerHTML = (imageDrafts.get(conversationKey) || [])
     .map(
       (a, i) =>
-        `<div class="attachment"><img src="data:${esc(a.mime)};base64,${esc(a.data)}" alt="${esc(a.name)}"><button type="button" class="close-button" data-remove-image="${i}" aria-label="移除 ${esc(a.name)}">${icon("close")}</button></div>`,
+        `<div class="attachment">${a.mime === "application/octet-stream" ? `<span class="draft-file">${esc(a.name)}</span>` : `<img src="data:${esc(a.mime)};base64,${esc(a.data)}" alt="${esc(a.name)}">`}<button type="button" class="close-button" data-remove-image="${i}" aria-label="移除 ${esc(a.name)}">${icon("close")}</button></div>`,
     )
     .join("");
 }
 function renderApprovals() {
   const approvals = state.conversation?.approvals || [],
     sig = JSON.stringify(approvals);
+  computerUI.syncTakeover(approvals);
   if (sig === approvalSignature) return;
   approvalSignature = sig;
   // Providers can reuse a question ID in different bots.
@@ -446,6 +450,11 @@ function renderApprovals() {
   const answers = new Map([...$("approvals").querySelectorAll("[data-answer]")].map((input) =>
     [key(input.closest("[data-bot]").dataset.bot, input.dataset.answer), input.value]));
   $("approvals").innerHTML = approvals.map(({ bot_id, request: r }) => {
+    if (r.kind === "takeover") return `<section class="approval" data-approval="${esc(r.id)}" data-bot="${esc(bot_id)}">
+      <h4>${esc(botByID(bot_id)?.name || "伙伴")} · 等待你接管浏览器</h4><p>${esc(r.question)}</p>
+      <p class="form-help">在工作区内完成操作。密码和验证码请直接输入网页。</p>
+      <div class="approval-actions"><button class="secondary" data-decision="deny">拒绝</button>
+      <button class="primary" data-open-takeover>打开并接管指定标签页</button></div></section>`;
     const question = r.kind === "question";
     const answer = answers.get(key(bot_id, r.id)) || "";
     const options = (r.options || []).map((option) =>
@@ -998,10 +1007,12 @@ $("stop").onclick = run(async () => {
 });
 $("attach").onclick = run(async () => {
   const key = conversationKey;
-  const images = await bridge("PickImages");
+  const images = await bridge("PickAttachments");
   const existing = imageDrafts.get(key) || [];
   if (existing.length + images.length > 4)
-    throw new Error("每条消息最多添加 4 张图片");
+    throw new Error("每条消息最多添加 4 个附件");
+  if ([...existing, ...images].reduce((n,a) => n + Math.floor(a.data.length * 3 / 4) - (a.data.endsWith("==") ? 2 : a.data.endsWith("=") ? 1 : 0), 0) > 12 * 1024 * 1024)
+    throw new Error("每条消息的附件合计上限为 12 MiB");
   imageDrafts.set(key, [...existing, ...images]);
   if (key === conversationKey) renderComposer();
 });
@@ -1164,6 +1175,13 @@ $("inspector").onclick = run(async (e) => {
   if (e.target.closest("[data-new-thread]")) openThread();
 });
 $("messages").onclick = run(async (e) => {
+  const file = e.target.closest("[data-save-file]");
+  if (file) {
+    const id = file.closest("[data-id]")?.dataset.id;
+    const a = state.conversation?.messages.find(m => m.id === id)?.attachments?.[Number(file.dataset.saveFile)];
+    if (a && await bridge("SaveAttachment", a)) notify("文件已保存");
+    return;
+  }
   const jump = e.target.closest("[data-jump-message]");
   if (jump) {
     const row = [...$("messages").children].find((el) => el.dataset.id === jump.dataset.jumpMessage);
@@ -1205,7 +1223,7 @@ $("messages").onclick = run(async (e) => {
   if (code) {
     await bridge(
       "Copy",
-      code.closest(".code-block").querySelector("code").textContent,
+      code.closest(".code-block").querySelector(":scope > pre > code, :scope > .html-source > pre > code").textContent,
     );
     notify("代码已复制");
   }
@@ -1221,6 +1239,15 @@ $("approvals").oninput = (e) => {
     choice.setAttribute("aria-pressed", String(choice.dataset.answerChoice === e.target.value));
 };
 $("approvals").onclick = run(async (e) => {
+  const open = e.target.closest("[data-open-takeover]");
+  if (open) {
+    const {bot, approval} = open.closest("[data-approval]").dataset;
+    open.disabled = true;
+    try {
+      await computerUI.openTakeover(bot, approval, () => mutate({kind:"approve", bot_id:bot, id:approval, decision:{outcome:"answer", answer:"done"}}));
+    } finally { open.disabled = false; }
+    return;
+  }
   const choice = e.target.closest("[data-answer-choice]");
   if (choice) {
     const input = choice.closest("[data-approval]").querySelector("[data-answer]");

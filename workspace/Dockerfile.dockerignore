@@ -3,6 +3,8 @@
 !workspace/.build/
 !workspace/.build/bridge-*
 !workspace/desktop.py
+!workspace/browser_actions.py
+!workspace/download-policy.json
 !workspace/start.sh
 !internal/
 !internal/computer/

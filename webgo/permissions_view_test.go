@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -243,5 +244,37 @@ func TestImageAttachmentValidation(t *testing.T) {
 	}
 	if _, err := readAttachment(path); err == nil {
 		t.Fatal("non-image accepted")
+	}
+}
+
+func TestWorkspaceOpaqueChatFile(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "商品.csv")
+	data := []byte("商品,数量\n苹果,2\n")
+	if err := os.WriteFile(name, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := readChatAttachment(name, true)
+	if err != nil || a.Name != "商品.csv" || a.MIME != driver.FileMIME || a.Data != base64.StdEncoding.EncodeToString(data) {
+		t.Fatal(a, err)
+	}
+	if _, err := readChatAttachment(dir, true); err == nil {
+		t.Fatal("accepted a directory")
+	}
+	dst := filepath.Join(dir, "saved.csv")
+	if err := os.WriteFile(dst, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := savePickedFile(dst, func(w io.Writer) error { w.Write(data); return io.ErrUnexpectedEOF }); err == nil || ok {
+		t.Fatal("partially saved download")
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "old" {
+		t.Fatal("changed destination after failure")
+	}
+	if ok, err := savePickedFile(dst, func(w io.Writer) error { _, e := w.Write(data); return e }); err != nil || !ok {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != string(data) {
+		t.Fatal("saved contents differ")
 	}
 }

@@ -5,6 +5,8 @@ import { call, event } from "mygo-runtime";
 // ---- Types ----
 
 export interface Action {
+  expect?: Expectation;
+  path?: string;
   kind: string;
   x?: number;
   y?: number;
@@ -49,6 +51,7 @@ export interface Bot {
 
 /** ComputerAction exposes desktop operations without exposing service credentials. */
 export interface ComputerAction {
+  request_id?: string;
   path?: string;
   kind: string;
   bot_id: string;
@@ -94,6 +97,12 @@ export interface EngineSettings {
   base_url?: string;
   api_key_env?: string;
   models?: string[];
+}
+
+export interface Expectation {
+  kind: string;
+  value: string;
+  timeout_ms?: number;
 }
 
 export interface Memory {
@@ -197,12 +206,20 @@ export const Desktop = {
   openWorkDir(id: string): Promise<void> {
     return call("Desktop.OpenWorkDir", id);
   },
+  /** PickAttachments imports images and files from a native user selection. */
+  pickAttachments(): Promise<Attachment[]> {
+    return call("Desktop.PickAttachments");
+  },
   /** PickImages reads only files explicitly chosen in the native picker. */
   pickImages(): Promise<Attachment[]> {
     return call("Desktop.PickImages");
   },
   remote(r: RemoteAction): Promise<unknown> {
     return call("Desktop.Remote", r);
+  },
+  /** SaveAttachment writes only to the destination selected in the native dialog. */
+  saveAttachment(a: Attachment): Promise<boolean> {
+    return call("Desktop.SaveAttachment", a);
   },
   /** State marshals while holding the lock, so serialization cannot race a stream. */
   state(): Promise<unknown> {

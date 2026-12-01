@@ -197,7 +197,7 @@ func (d *Builtin) Run(ctx context.Context, in TurnInput, emit func(Event)) error
 				return errors.New("模型返回了无效或未授权的工具调用")
 			}
 			seen[c.ID] = true
-			asking = asking || c.Function.Name == askUser
+			asking = asking || c.Function.Name == askUser || c.Function.Name == mcp.ToolTakeover
 		}
 		messages = append(messages, map[string]any{"role": "assistant", "content": text.String(), "tool_calls": round.Calls})
 		var images []Attachment
@@ -216,7 +216,7 @@ func (d *Builtin) Run(ctx context.Context, in TurnInput, emit func(Event)) error
 			switch {
 			case c.Function.Name == askUser:
 				raw, callErr = askPerson(ctx, in.Approve, c.Function.Arguments)
-			case asking:
+			case asking && c.Function.Name != mcp.ToolTakeover:
 				callErr = errors.New("action deferred pending clarification; reconsider it on the next turn")
 			default:
 				raw, callErr = client.Call(ctx, c.Function.Name, json.RawMessage(c.Function.Arguments))

@@ -164,7 +164,7 @@ func TestDesktopWorkDir(t *testing.T) {
 }
 
 func TestWebFrontendAssets(t *testing.T) {
-	for _, name := range []string{"index.html", "app.js", "style.css", "markdown.js"} {
+	for _, name := range []string{"index.html", "app.js", "style.css", "markdown.js", "chat-math.js", "chat-media.js", "vendor/chat-format.js", "vendor/chat-format-LICENSES.txt"} {
 		data, err := fs.ReadFile(web.Assets, name)
 		if err != nil || len(data) == 0 {
 			t.Fatalf("missing embedded asset %s: %v", name, err)

@@ -9,10 +9,11 @@ import (
 // ApprovalRequest asks the person to authorize a tool or answer a question.
 type ApprovalRequest struct {
 	ID       string          `json:"id"`
-	Kind     string          `json:"kind"` // tool or question
+	Kind     string          `json:"kind"` // tool, question or takeover
 	Tool     string          `json:"tool,omitempty"`
 	Input    json.RawMessage `json:"input,omitempty"`
 	Question string          `json:"question,omitempty"`
+	Target   string          `json:"target,omitempty"` // workspace tab for human takeover
 	Options  []string        `json:"options,omitempty"`
 }
 
@@ -24,7 +25,7 @@ type ApprovalDecision struct {
 
 type ApproveFunc func(context.Context, ApprovalRequest) (ApprovalDecision, error)
 
-// Attachment holds an image as base64; MIME is validated before execution.
+// Attachment stores validated image or opaque file bytes as base64.
 type Attachment struct {
 	Name string `json:"name"`
 	MIME string `json:"mime"`

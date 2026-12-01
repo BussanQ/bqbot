@@ -19,9 +19,10 @@ import (
 )
 
 type externalTool struct {
-	tool   mcpgateway.Tool
-	client *mcpgateway.Client
-	invoke func(context.Context, json.RawMessage) (json.RawMessage, error)
+	asksForTakeover bool
+	tool            mcpgateway.Tool
+	client          *mcpgateway.Client
+	invoke          func(context.Context, json.RawMessage) (json.RawMessage, error)
 }
 type externalGroup struct {
 	clients []*mcpgateway.Client
@@ -207,12 +208,15 @@ func (hd *handoff) serveExternalCall(w http.ResponseWriter, r *http.Request) {
 	defer stop()
 	callID, label := "gateway:"+store.NewID(), "MCP: "+tool.tool.Name
 	hd.h.emit(from, driver.Event{Kind: driver.EvTool, ToolID: callID, Text: label})
-	decision, err := hd.h.approval(ctx, from, driver.ApprovalRequest{ID: store.NewID(), Kind: "tool", Tool: label, Input: req.Arguments})
-	if err != nil || decision.Outcome != "allow" {
-		denied := errors.New("MCP tool permission denied")
-		hd.h.emit(from, driver.Event{Kind: driver.EvToolResult, ToolID: callID, Status: driver.ToolFailed, Output: denied.Error()})
-		reply(w, 200, "", denied)
-		return
+	var err error
+	if !tool.asksForTakeover {
+		decision, err := hd.h.approval(ctx, from, driver.ApprovalRequest{ID: store.NewID(), Kind: "tool", Tool: label, Input: req.Arguments})
+		if err != nil || decision.Outcome != "allow" {
+			denied := errors.New("MCP tool permission denied")
+			hd.h.emit(from, driver.Event{Kind: driver.EvToolResult, ToolID: callID, Status: driver.ToolFailed, Output: denied.Error()})
+			reply(w, 200, "", denied)
+			return
+		}
 	}
 	var result json.RawMessage
 	if tool.invoke != nil {

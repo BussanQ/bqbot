@@ -39,9 +39,13 @@ func (h *Harness) approval(ctx context.Context, t *turn, req driver.ApprovalRequ
 		h.mu.Unlock()
 		return driver.ApprovalDecision{}, context.Canceled
 	}
-	if req.Kind != "tool" && req.Kind != "question" {
+	if req.Kind != "tool" && req.Kind != "question" && req.Kind != "takeover" {
 		h.mu.Unlock()
 		return driver.ApprovalDecision{}, fmt.Errorf("invalid approval kind %q", req.Kind)
+	}
+	if req.Kind == "takeover" && (t.takeover == nil || req.ID != t.takeover.id || req.Target != t.takeover.target) {
+		h.mu.Unlock()
+		return driver.ApprovalDecision{}, errors.New("无效的工作区接管请求")
 	}
 	if t.consult && req.Kind == "tool" {
 		allowed := false
@@ -118,6 +122,10 @@ func (h *Harness) Approve(botID, id string, decision driver.ApprovalDecision) er
 	case "tool":
 		if decision.Outcome != "allow" && decision.Outcome != "deny" {
 			return errors.New("tool approval requires allow or deny")
+		}
+	case "takeover":
+		if decision.Outcome != "deny" && (decision.Outcome != "answer" || decision.Answer != "done" || t.takeover == nil || !t.takeover.opened) {
+			return errors.New("请打开请求中的工作区，处理完毕后再继续")
 		}
 	case "question":
 		if decision.Outcome != "answer" && decision.Outcome != "deny" {

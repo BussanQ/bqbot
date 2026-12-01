@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <meta name="color-scheme" content="light dark" />
     <title>bqbot · 你的 AI 工作空间</title>
@@ -125,10 +125,10 @@
                       type="button"
                       class="icon-button composer-icon"
                       id="attach"
-                      aria-label="添加图片"
-                      title="添加图片"
+                      aria-label="添加图片或文件"
+                      title="添加图片或文件"
                     >
-                      <span data-icon="image"></span></button
+                      <span data-icon="attachment"></span></button
                     ><span class="composer-divider" aria-hidden="true"></span
                     ><button type="button" class="icon-button composer-icon" id="dictate" aria-label="语音听写" title="语音听写">
                       <span data-icon="mic"></span></button
@@ -203,6 +203,12 @@
           <p id="dialog-error" class="form-error" role="alert" hidden></p>
         </div>
       </div>
+    </dialog>
+    <dialog id="image-viewer" aria-labelledby="image-name">
+      <header class="viewer-header"><strong id="image-name" data-image-name></strong>
+        <button type="button" class="secondary" data-image-zoom aria-pressed="false">原始尺寸</button>
+        <button type="button" class="icon-button" data-close-image aria-label="关闭大图" autofocus><span data-icon="close"></span></button></header>
+      <div class="viewer-stage"><img alt="" referrerpolicy="no-referrer"></div>
     </dialog>
     <div id="toast" class="toast" role="status" hidden></div>
   </body>

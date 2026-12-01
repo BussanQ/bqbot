@@ -6,7 +6,7 @@ import subprocess
 
 root = Path(__file__).resolve().parents[1]
 context = root / "resources/workspace-image"
-for name in ("workspace/Dockerfile", "workspace/desktop.py", "workspace/start.sh",
+for name in ("workspace/Dockerfile", "workspace/compose.yaml", "workspace/download-policy.json", "workspace/desktop.py", "workspace/browser_actions.py", "workspace/start.sh",
              "workspace/install-desktop.sh", "workspace/panel.xml", "workspace/workspace-browser.desktop",
              "internal/computer/workspace-action.json"):
     target = context / name

@@ -114,6 +114,8 @@ type turn struct {
 	output           bool
 	recorded         bool
 	prepared         bool
+	workspaceUse     sync.RWMutex       // exclusive while waiting for a person in the workspace
+	takeover         *workspaceTakeover // guarded by Harness.mu
 	pending          map[string]*pendingApproval
 	approvalIDs      map[string]bool
 	steer            chan string
@@ -535,7 +537,7 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 	if err != nil {
 		return in, nil, err
 	}
-	in = driver.TurnInput{Text: messageText(t.user), Model: b.Model, Effort: b.Effort, Cursor: t.cursor(), Dir: dir, Settings: settings[b.Engine], ApprovalMode: b.ApprovalMode, Attachments: append([]driver.Attachment(nil), t.user.Attachments...), Steer: t.steer}
+	in = driver.TurnInput{Text: messageText(t.user), Model: b.Model, Effort: b.Effort, Cursor: t.cursor(), Dir: dir, Settings: settings[b.Engine], ApprovalMode: b.ApprovalMode, Attachments: modelImages(t.user.Attachments), Steer: t.steer}
 	in.CanAskUser = t.user.From == "" && !t.revisit && (t.roomID == "" || len(t.mentionedMembers) == 1)
 	if t.roomID != "" {
 		in.Cursor = ""

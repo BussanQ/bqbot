@@ -1,11 +1,11 @@
 export function watchWorkspace(video, call, botID, ready, fallback, input = null) {
-  let peer, channel, session, heartbeat, inputTimer, closed = false;
+  let peer, channel, session, heartbeat, inputTimer, closing, closed = false;
   const closeSession = (id) => call("stream-close", { bot_id: botID, stream_id: id }).catch(() => {});
   const observer = new MutationObserver(() => { if (!video.isConnected) stop(); });
   observer.observe(video.closest("dialog") || video.parentElement, { childList: true, subtree: true });
   const timeout = setTimeout(() => fail("实时画面连接超时"), 16000);
   function stop() {
-    if (closed) return;
+    if (closed) return closing;
     closed = true;
     clearInterval(heartbeat);
     clearTimeout(inputTimer);
@@ -15,7 +15,8 @@ export function watchWorkspace(video, call, botID, ready, fallback, input = null
     video.onloadeddata = null;
     peer?.close();
     video.srcObject = null;
-    if (session) closeSession(session);
+    if (session) closing = closeSession(session);
+    return closing;
   }
   function fail(reason) {
     if (closed) return;
@@ -87,6 +88,11 @@ export function workspaceControls(field) {
     ${field("网页地址", "url", "", { placeholder: "https://…" })}<button type="button" class="secondary" data-ws="browser_open">打开网页</button>
     ${chooser("网页元素","selector","请先读取网页")}
     ${field("填写内容", "fill", "")}
+    <div data-ws-file hidden>${field("工作区文件名", "path", "", {placeholder:"例如 报表.csv"})}
+      <button type="button" class="secondary" data-ws="browser_upload">上传到网页</button></div>
+    <details><summary>操作后核验</summary>
+      ${field("核验方式", "expect-kind", "", {select:[["","仅观察页面"],["text","出现文本"],["selector","元素可见"],["url","网址完全匹配"]]})}
+      ${field("预期结果", "expect-value", "")}</details>
     <label class="form-field" data-ws-options hidden><span>可选项</span><select name="option"></select><small class="form-help" hidden>仅显示部分选项</small></label>
     <div class="tool-buttons"><button type="button" class="secondary" data-ws="browser_click">点击元素</button>
     <button type="button" class="secondary" data-ws="browser_fill">填写元素</button>
@@ -102,10 +108,19 @@ export function workspaceCommand(kind, panel) {
   const action = { kind };
   if (kind.startsWith("browser_") && kind !== "browser_tabs") action.target = value("target");
   if (kind === "browser_open") action.url = value("url");
-  if (["browser_click", "browser_fill", "browser_select"].includes(kind)) {
+  if (["browser_click", "browser_fill", "browser_select", "browser_upload"].includes(kind)) {
     action.selector = value("selector");
     if (!action.selector) throw new Error("请先读取网页并选择元素");
   }
+  if (["browser_click","browser_fill","browser_select","browser_upload","browser_open"].includes(kind)) {
+    const check = panel.querySelector('[name="expect-kind"]')?.value;
+    if (check) {
+      const expected = value("expect-value");
+      if (!expected.trim()) throw new Error("请输入预期结果");
+      action.expect = {kind: check, value: expected};
+    }
+  }
+  if (kind === "browser_upload") action.path = value("path");
   if (kind === "browser_fill") action.text = value("fill");
   if (kind === "browser_select") {
     const choice = panel.querySelector('[name="option"]').selectedOptions[0];
@@ -122,10 +137,13 @@ function syncBrowserOptions(panel) {
   const field = panel.querySelector("[data-ws-options]");
   const hasChoices = Array.isArray(item?.options);
   field.hidden = !hasChoices;
+  const file = item?.kind === "file", manual = !!item?.requiresTakeover;
+  const upload = panel.querySelector("[data-ws-file]");
+  if (upload) upload.hidden = !file;
   const apply = panel.querySelector('[data-ws="browser_select"]');
   apply.hidden = !hasChoices;
-  panel.querySelector('[name="fill"]').closest("label").hidden = hasChoices;
-  panel.querySelector('[data-ws="browser_fill"]').hidden = hasChoices;
+  panel.querySelector('[name="fill"]').closest("label").hidden = hasChoices || file || manual;
+  panel.querySelector('[data-ws="browser_fill"]').hidden = hasChoices || file || manual;
   const choices = field.querySelector("select");
   choices.replaceChildren(...(item?.options || []).map((o) => {
     const opt = new Option(o.label || o.value, o.value, o.selected, o.selected);
@@ -168,18 +186,25 @@ export function showWorkspaceResult(panel, kind, text) {
     description = `共 ${tabs.length} 个标签页`;
   } else if (kind === "browser_read") {
     const page = JSON.parse(text);
-    populate("selector", page.items.map((el) => [el.label || el.selector, el.selector, el]), "选择网页元素");
+    const tabs = panel.querySelector('[name="target"]');
+    if (page.target && tabs && !tabs.value) {
+      if (!Array.from(tabs.options).some(o => o.value === page.target)) tabs.add(new Option(page.title || page.url, page.target));
+      tabs.value = page.target;
+    }
+    populate("selector", page.items.map((el) => [el.requiresTakeover ? (el.label || el.kind) + " · 请接管电脑填写" : el.label || el.selector, el.selector, el]), "选择网页元素");
     description = [page.title, page.text].filter(Boolean).join("\n");
   } else if (kind === "gui_tree") {
     const tree = JSON.parse(text);
     populate("ref", tree.filter((n) => n.invokable).map((n) => [[n.name, n.role].filter(Boolean).join(" · "), n.ref]), "选择桌面控件");
     description = tree.filter((n) => n.name).map((n) => `${n.role} · ${n.name}`).join("\n");
-  } else if (kind === "browser_open") {
-    populate("selector", [], "请先读取网页");
-    description = "已发送导航请求";
-  } else if (kind === "browser_select") {
-    const result = JSON.parse(text);
-    description = result.verified ? `已选中「${result.selected}」` : "选择已发送，页面状态有变化，请重新读取网页";
+  } else if (kind.startsWith("browser_")) {
+    if (kind === "browser_open") populate("selector", [], "请先读取网页");
+    let result;
+    try { result = JSON.parse(text); } catch { result = {}; }
+    const state = result.observation || {};
+    const label = result.status === "unconfirmed" ? "未确认，请读取网页核对结果" :
+      result.verified ? (result.selected ? `已选中「${result.selected}」` : "核验通过") : "已发送操作，请核对页面";
+    description = [label, result.reason, ...(state.alerts || []), state.evidence && !state.text?.includes(state.evidence) ? state.evidence : "", state.url, state.text].filter(Boolean).join("\n");
   }
   output.textContent = description || "操作已完成";
   output.hidden = false;

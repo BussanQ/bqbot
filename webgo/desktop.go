@@ -221,7 +221,7 @@ func (d *Desktop) Action(r WebAction) (json.RawMessage, error) {
 		b, _ := a.bot(t.botID)
 		t.attachments, t.sendMode = r.Attachments, r.Mode
 		if !a.sendReply(b, t, r.Text, r.ReplyTo) {
-			return nil, errors.New(a.statusOr("Enter a message or attach an image."))
+			return nil, errors.New(a.statusOr("请输入消息或添加附件。"))
 		}
 	case "stop":
 		if r.Scope == "room" {
@@ -347,16 +347,30 @@ func (a *app) statusOr(fallback string) string {
 
 // PickImages reads only files explicitly chosen in the native picker.
 func (d *Desktop) PickImages() ([]driver.Attachment, error) {
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "添加图片", Multiple: true, Filters: []mygo.FileFilter{{Name: "Images", Extensions: []string{"png", "jpg", "jpeg", "gif", "webp"}}}})
+	return pickChatFiles(false)
+}
+
+// PickAttachments imports images and files from a native user selection.
+func (d *Desktop) PickAttachments() ([]driver.Attachment, error) {
+	return pickChatFiles(true)
+}
+
+func pickChatFiles(allowFile bool) ([]driver.Attachment, error) {
+	opts := mygo.OpenDialogOptions{Title: "添加附件", Multiple: true}
+	if !allowFile {
+		opts.Title = "添加图片"
+		opts.Filters = []mygo.FileFilter{{Name: "Images", Extensions: []string{"png", "jpg", "jpeg", "gif", "webp"}}}
+	}
+	paths, err := mygo.Dialog.Open(opts)
 	if err != nil {
 		return nil, err
 	}
 	if len(paths) > 4 {
-		return nil, errors.New("每条消息最多添加 4 张图片")
+		return nil, errors.New("每条消息最多添加 4 个附件")
 	}
 	images := []driver.Attachment{}
 	for _, path := range paths {
-		attachment, err := readAttachment(path)
+		attachment, err := readChatAttachment(path, allowFile)
 		if err != nil {
 			return nil, err
 		}

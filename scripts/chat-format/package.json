@@ -1,0 +1,12 @@
+{
+  "name": "bqbot-chat-format",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs" },
+  "dependencies": {
+    "katex": "0.19.1",
+    "markdown-it": "15.0.3",
+    "parse5": "8.1.1"
+  },
+  "devDependencies": { "esbuild": "0.28.2" }
+}

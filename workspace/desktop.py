@@ -9,12 +9,11 @@ import struct
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from browser_actions import CDP, browser
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 SCHEMA = "/opt/bqbot/workspace-action.json"
-CDP = "http://127.0.0.1:9222"
 
 
 def text(value):
@@ -94,155 +93,6 @@ class RFB:
         return [{"type":"image", "mimeType":"image/jpeg", "data":base64.b64encode(data.getvalue()).decode()}]
 
 
-def tabs():
-    http = build_opener(ProxyHandler({}))
-    with http.open(CDP+"/json/list", timeout=3) as response:
-        return [t for t in json.load(response) if t.get("type") == "page"]
-
-
-class Page:
-    def __init__(self, sock):
-        self.sock = sock
-        self.seq = 0
-
-    def call(self, method, params=None):
-        self.seq += 1
-        self.sock.send(json.dumps({"id":self.seq, "method":method, "params":params or {}}))
-        while True:
-            reply = json.loads(self.sock.recv())
-            if reply.get("id") == self.seq:
-                if "error" in reply:
-                    raise ValueError(reply["error"].get("message", "CDP command failed"))
-                return reply.get("result", {})
-
-    def evaluate(self, source, argument=None):
-        expression = "(" + source + ")(" + json.dumps(argument) + ")"
-        result = self.call("Runtime.evaluate", {"expression":expression,"returnByValue":True})
-        if result.get("exceptionDetails"):
-            raise ValueError("Element is missing or the selector is invalid")
-        return result["result"].get("value")
-
-
-@contextmanager
-def connect_tab(target):
-    import websocket
-    pages = tabs()
-    page = next((t for t in pages if not target or t["id"] == target), None)
-    if not page:
-        raise ValueError("Unknown browser tab")
-    url = page["webSocketDebuggerUrl"]
-    if urlsplit(url).hostname not in ("localhost","127.0.0.1") or urlsplit(url).port != urlsplit(CDP).port:
-        raise ValueError("Invalid CDP endpoint")
-    sock = websocket.create_connection(url, timeout=5, suppress_origin=True)
-    try:
-        yield Page(sock)
-    finally:
-        sock.close()
-
-
-READ_PAGE = r"""() => {
-  function selector(el) {
-    if (el.id && document.querySelectorAll('#'+CSS.escape(el.id)).length === 1) return '#'+CSS.escape(el.id);
-    const path = [];
-    while (el && el.parentElement) {
-      const peers = [...el.parentElement.children].filter(n => n.localName === el.localName);
-      path.unshift(el.localName+':nth-of-type('+(peers.indexOf(el)+1)+')');
-      el = el.parentElement;
-    }
-    return path.join('>');
-  }
-  function name(el) {
-    const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/);
-    const labelledBy = ids.map(id => document.getElementById(id)?.textContent || '').join(' ').trim();
-    const label = el.labels?.[0]?.cloneNode(true);
-    label?.querySelectorAll('select,input,textarea,button').forEach(control => control.remove());
-    return (labelledBy || el.getAttribute('aria-label') || label?.textContent ||
-      (el.tagName !== 'SELECT' && el.innerText) || el.placeholder || el.name || el.type || el.localName).trim().slice(0,100);
-  }
-  const items = [];
-  let optionBudget = 180;
-  for (const el of document.querySelectorAll('button,a[href],input,textarea,select,[role=button],[contenteditable=true]')) {
-    if (!el.getClientRects().length) continue;
-    const path = selector(el);
-    if (path.length > 1024) continue;
-    const item = {label:name(el), selector:path, kind:el.type || el.localName, disabled:el.matches(':disabled')};
-    if (el instanceof HTMLSelectElement && !el.multiple) {
-      item.options = [];
-      for (const o of el.options) {
-        if (item.options.length >= 60 || !optionBudget) break;
-        if (o.value.length > 1024) continue;
-        item.options.push({label:o.label.slice(0,120), value:o.value, selected:o.selected, disabled:o.matches(':disabled')});
-        optionBudget--;
-      }
-      item.moreOptions = item.options.length < el.options.length;
-    }
-    items.push(item);
-    if (items.length === 60) break;
-  }
-  return {url:location.href,title:document.title,items,text:(document.body?.innerText || '').slice(0,6000)};
-}"""
-
-
-def browser(action):
-    kind = action["kind"]
-    if kind == "browser_tabs":
-        return text([{k:t[k] for k in ("id","title","url")} for t in tabs()][:64])
-    with connect_tab(action.get("target")) as page:
-        if kind == "browser_open":
-            url = action.get("url", "")
-            parsed = urlsplit(url)
-            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
-                raise ValueError("Only HTTP(S) pages without embedded credentials can be opened")
-            result = page.call("Page.navigate", {"url":url})
-            if result.get("errorText"):
-                raise ValueError(result["errorText"])
-            return text({"url":url, "frame":result.get("frameId")})
-        if kind == "browser_read":
-            return text(page.evaluate(READ_PAGE))
-        selector = action["selector"]
-        if kind == "browser_select":
-            result = page.evaluate("""({selector, option}) => {
-                const el = document.querySelector(selector);
-                if (!(el instanceof HTMLSelectElement) || el.multiple || el.matches(':disabled') || !el.getClientRects().length)
-                    return {error:'Choose a visible, enabled single-select field from browser_read'};
-                const matches = [...el.options].filter(o => o.value === option);
-                if (matches.length !== 1 || matches[0].matches(':disabled'))
-                    return {error:'Option is missing, disabled or ambiguous; read the page again'};
-                const choice = matches[0];
-                if (!choice.selected) {
-                    el.value = option;
-                    el.dispatchEvent(new Event('input', {bubbles:true}));
-                    el.dispatchEvent(new Event('change', {bubbles:true}));
-                }
-                const current = document.querySelector(selector);
-                return {selected:choice.label.slice(0,120), verified:current instanceof HTMLSelectElement && current.value === option};
-            }""", {"selector": selector, "option": action["option"]})
-            if "error" in result:
-                raise ValueError(result["error"])
-            return text(result)
-        if kind == "browser_fill":
-            if not page.evaluate("""s => {
-                const el = document.querySelector(s);
-                if (!el || el.disabled || el.readOnly || !(el.isContentEditable || el.matches('input,textarea'))) return false;
-                el.focus(); if(el.select) el.select();
-                else {const r=document.createRange();r.selectNodeContents(el);const sel=getSelection();sel.removeAllRanges();sel.addRange(r);}
-                return true;
-            }""", selector):
-                raise ValueError("Element is not editable")
-            page.call("Input.insertText", {"text":action.get("text","")})
-        else:
-            pos = page.evaluate("""s => {
-                const el=document.querySelector(s); if(!el || el.disabled)return null; el.scrollIntoView({block:'center'});
-                const r=el.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2;
-                return el.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
-            }""", selector)
-            if not pos:
-                raise ValueError("Element is not visible or is covered")
-            for event in ("mousePressed","mouseReleased"):
-                page.call("Input.dispatchMouseEvent", {"type":event,"button":"left","clickCount":1,**pos})
-        return text("OK")
-
-
 def reference(path, node):
     name = node.getRoleName()+"\0"+(node.name or "")
     return ".".join(map(str,path))+"~"+hashlib.sha256(name.encode()).hexdigest()[:12]
@@ -294,7 +144,7 @@ def execute(action):
         validate(action, json.load(f))
     kind = action["kind"]
     if kind.startswith("browser_"):
-        return browser(action)
+        return text(browser(action))
     if kind.startswith("gui_"):
         return accessibility(action)
     if kind in ("click","scroll","screenshot"):

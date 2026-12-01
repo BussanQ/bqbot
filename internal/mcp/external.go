@@ -10,6 +10,9 @@ import (
 // ToolMemory manages the notebook bound to the current turn.
 const ToolMemory = "manage_memory"
 
+// ToolTakeover pauses agent actions while a person controls the workspace.
+const ToolTakeover = "external_request_takeover"
+
 // IsTurnTool reports tools discovered through the active turn's gateway.
 func IsTurnTool(name string) bool {
 	return name == ToolMemory || strings.HasPrefix(name, "external_")

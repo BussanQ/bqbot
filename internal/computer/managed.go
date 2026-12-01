@@ -103,7 +103,7 @@ func atomicWorkspaceFile(path, value string) error {
 	return os.Rename(f.Name(), path)
 }
 
-const desktopRevision = "xfce-forms-v1"
+const desktopRevision = "workspace-tasks-v2"
 const managedImage = "bqbot-workspace:" + desktopRevision
 
 func workspaceImage(ctx context.Context) error {
@@ -151,9 +151,9 @@ func (d localDesktop) ensureDesktop(ctx context.Context, cid string) error {
 		_, err := docker(ctx, "", "cp", src, cid+":"+dst)
 		return err
 	}
-	// Containers with the file bridge already have the required Go binary.
+	// Preserve the installed Xfce desktop on upgrades from earlier revisions.
 	hasRevision := func(revision string) bool { return label == revision || string(data) == cid+" "+revision }
-	if !hasRevision("xfce-files-v1") && !hasRevision("xfce-v1") {
+	if !hasRevision("xfce-forms-v1") && !hasRevision("xfce-files-v1") && !hasRevision("xfce-v1") {
 		for _, name := range []string{"install-desktop.sh", "workspace-browser.desktop", "panel.xml"} {
 			if err := stage(filepath.Join(dir, name), "/opt/bqbot/"+name); err != nil {
 				return err
@@ -163,28 +163,32 @@ func (d localDesktop) ensureDesktop(ctx context.Context, cid string) error {
 			return fmt.Errorf("安装 Linux 桌面组件失败：%w", err)
 		}
 	}
+	policyDir := "/etc/chromium/policies/managed"
+	if _, err = docker(ctx, "", "exec", "--user", "0", cid, "mkdir", "-p", policyDir); err != nil {
+		return err
+	}
 	type upgradeFile struct{ src, dst string }
 	files := []upgradeFile{
+		{filepath.Join(dir, "download-policy.json"), policyDir + "/bqbot-downloads.json"},
+		{filepath.Join(dir, "browser_actions.py"), "/opt/bqbot/browser_actions.py"},
 		{filepath.Join(dir, "desktop.py"), "/opt/bqbot/desktop.py"},
 		{filepath.Join(res, "workspace-image", "internal", "computer", "workspace-action.json"), "/opt/bqbot/workspace-action.json"},
 	}
-	if !hasRevision("xfce-files-v1") {
-		arch, err := docker(ctx, "", "exec", cid, "uname", "-m")
-		if err != nil {
-			return err
-		}
-		switch arch {
-		case "aarch64":
-			arch = "arm64"
-		case "x86_64":
-			arch = "amd64"
-		default:
-			return errors.New("不支持的 Linux 工作区架构")
-		}
-		files = append(files,
-			upgradeFile{filepath.Join(dir, "bin", "bridge-"+arch), "/usr/local/bin/bqbot-workspace"},
-			upgradeFile{filepath.Join(dir, "start.sh"), "/opt/bqbot/start.sh"})
+	arch, err := docker(ctx, "", "exec", cid, "uname", "-m")
+	if err != nil {
+		return err
 	}
+	switch arch {
+	case "aarch64":
+		arch = "arm64"
+	case "x86_64":
+		arch = "amd64"
+	default:
+		return errors.New("不支持的 Linux 工作区架构")
+	}
+	files = append(files,
+		upgradeFile{filepath.Join(dir, "bin", "bridge-"+arch), "/usr/local/bin/bqbot-workspace"},
+		upgradeFile{filepath.Join(dir, "start.sh"), "/opt/bqbot/start.sh"})
 	for _, f := range files {
 		if err := stage(f.src, f.dst+".new"); err != nil {
 			return err

@@ -18,12 +18,12 @@ import (
 // sees an attachment. MIME must agree with the actual image, not its filename.
 func validateAttachments(attachments []driver.Attachment) error {
 	if len(attachments) > 8 {
-		return errors.New("at most 8 images are allowed")
+		return errors.New("at most 8 attachments are allowed")
 	}
 	total := 0
 	for _, a := range attachments {
 		if len(a.Data) > 8<<20 {
-			return errors.New("image exceeds 6 MiB")
+			return errors.New("attachment exceeds 6 MiB")
 		}
 		b, err := base64.StdEncoding.DecodeString(a.Data)
 		if err != nil {
@@ -31,7 +31,13 @@ func validateAttachments(attachments []driver.Attachment) error {
 		}
 		total += len(b)
 		if len(b) > 6<<20 || total > 12<<20 {
-			return errors.New("images exceed size limit")
+			return errors.New("attachments exceed size limit")
+		}
+		if a.MIME == driver.FileMIME {
+			if !driver.ValidFileName(a.Name) {
+				return errors.New("无效的附件名")
+			}
+			continue
 		}
 		cfg, format, err := image.DecodeConfig(bytes.NewReader(b))
 		if err != nil {
@@ -49,4 +55,15 @@ func validateAttachments(attachments []driver.Attachment) error {
 		}
 	}
 	return nil
+}
+
+// Providers with image input must never receive an opaque file as an image.
+func modelImages(all []driver.Attachment) []driver.Attachment {
+	var images []driver.Attachment
+	for _, a := range all {
+		if a.MIME != driver.FileMIME {
+			images = append(images, a)
+		}
+	}
+	return images
 }

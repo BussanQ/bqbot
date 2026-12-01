@@ -105,3 +105,12 @@ func (c *Client) ComputerAction(botID string, v ComputerRequest) (out computer.R
 	e = c.do("POST", "/v1/computers/"+url.PathEscape(botID)+"/action", v, &out)
 	return
 }
+
+func (c *Client) OpenTakeover(bot, id string) (cfg store.ComputerConfig, err error) {
+	err = c.do("POST", "/v1/computers/"+url.PathEscape(bot)+"/takeovers/"+url.PathEscape(id)+"/open", struct{}{}, &cfg)
+	return
+}
+func (c *Client) WorkspaceDiagnostics(bot string) (v computer.WorkspaceDiagnostics, err error) {
+	err = c.do("POST", "/v1/computers/"+url.PathEscape(bot)+"/diagnostics", struct{}{}, &v)
+	return
+}

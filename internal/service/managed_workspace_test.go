@@ -64,7 +64,7 @@ func TestManagedWorkspaceDockerLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries, err := api.WorkspaceFiles(b.ID, ".")
-	if err != nil || len(entries) != 1 || entries[0].Kind != "dir" || entries[0].Name != "项目" {
+	if err != nil || len(entries) != 2 || entries[0].Kind != "dir" || entries[0].Name != "downloads" || entries[1].Name != "项目" {
 		t.Fatalf("root list: %v %v", entries, err)
 	}
 	ctx := context.Background()
@@ -115,7 +115,7 @@ func TestManagedWorkspaceDockerLifecycle(t *testing.T) {
 		t.Fatalf("browser tabs: %v", err)
 	}
 	t.Run("browser select", func(t *testing.T) {
-		const fixture = `from desktop import connect_tab
+		const fixture = `from browser_actions import connect_tab
 with connect_tab("") as page:
     page.evaluate("""() => {
       const label = document.createElement('label'), select = document.createElement('select');
@@ -169,4 +169,6 @@ with connect_tab("") as page:
 			t.Fatal("the next read did not reflect the selection")
 		}
 	})
+	t.Run("verified forms and file transfer", func(t *testing.T) { checkWorkspaceBrowser(t, api, b.ID, name) })
+
 }

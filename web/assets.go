@@ -5,5 +5,5 @@ import "embed"
 
 // Assets contains the bundled HTML, styles, and JavaScript modules.
 //
-//go:embed *.html *.css *.js
+//go:embed *.html *.css *.js vendor
 var Assets embed.FS

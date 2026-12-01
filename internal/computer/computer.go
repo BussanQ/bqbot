@@ -13,6 +13,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,24 +28,36 @@ import (
 
 const maxImage = 8 << 20
 
-// Action is a deliberately small set of desktop interactions; no shell is exposed.
+// Expectation describes an observable browser postcondition.
+type Expectation struct {
+	Kind      string `json:"kind"`
+	Value     string `json:"value"`
+	TimeoutMS int    `json:"timeout_ms,omitempty"`
+}
+
+// Action names a desktop interaction or an element-level browser operation.
 type Action struct {
-	Kind      string  `json:"kind"`
-	X         int     `json:"x,omitempty"`
-	Y         int     `json:"y,omitempty"`
-	Text      string  `json:"text,omitempty"`
-	Key       string  `json:"key,omitempty"`
-	Direction string  `json:"direction,omitempty"`
-	URL       string  `json:"url,omitempty"`
-	Target    string  `json:"target,omitempty"`
-	Selector  string  `json:"selector,omitempty"`
-	Option    *string `json:"option,omitempty"`
-	Ref       string  `json:"ref,omitempty"`
+	Expect    *Expectation `json:"expect,omitempty"`
+	Path      string       `json:"path,omitempty"`
+	Kind      string       `json:"kind"`
+	X         int          `json:"x,omitempty"`
+	Y         int          `json:"y,omitempty"`
+	Text      string       `json:"text,omitempty"`
+	Key       string       `json:"key,omitempty"`
+	Direction string       `json:"direction,omitempty"`
+	URL       string       `json:"url,omitempty"`
+	Target    string       `json:"target,omitempty"`
+	Selector  string       `json:"selector,omitempty"`
+	Option    *string      `json:"option,omitempty"`
+	Ref       string       `json:"ref,omitempty"`
 }
 
 func (a Action) Validate() error {
 	if len(a.Target) > 128 || len(a.Selector) > 1024 || len(a.Ref) > 256 {
 		return errors.New("invalid computer action arguments")
+	}
+	if x := a.Expect; x != nil && (x.Kind != "text" && x.Kind != "selector" && x.Kind != "url" || x.Value == "" || len(x.Value) > 1024 || x.TimeoutMS < 0 || x.TimeoutMS > 8000) {
+		return errors.New("invalid browser expectation")
 	}
 	switch a.Kind {
 	case "screenshot", "browser_tabs", "browser_read", "gui_tree":
@@ -53,7 +66,14 @@ func (a Action) Validate() error {
 		if err != nil || len(a.URL) > 4096 || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
 			return errors.New("browser navigation requires an HTTP(S) URL without credentials")
 		}
-	case "browser_click", "browser_fill", "browser_select":
+	case "browser_focus":
+		if a.Target == "" {
+			return errors.New("select a browser tab")
+		}
+	case "browser_click", "browser_fill", "browser_select", "browser_upload":
+		if a.Kind == "browser_upload" && (!fs.ValidPath(a.Path) || a.Path == "." || len(a.Path) > 1024 || strings.ContainsAny(a.Path, "\\\x00")) {
+			return errors.New("choose a file inside the workspace")
+		}
 		if a.Selector == "" {
 			return errors.New("a browser element selector is required")
 		}
@@ -160,6 +180,13 @@ func screenshot(data []byte) (Result, error) {
 	}
 	return Result{Image: &driver.Attachment{Name: "computer-" + time.Now().UTC().Format("20060102-150405") + "." + format, MIME: "image/" + format, Data: base64.StdEncoding.EncodeToString(data)}, Width: config.Width, Height: config.Height}, nil
 }
+
+type computerHTTPStatus int
+
+func (s computerHTTPStatus) Error() string {
+	return fmt.Sprintf("computer service returned HTTP %d", int(s))
+}
+
 func request(ctx context.Context, c store.ComputerConfig, token, method, path string, body any, max int64) ([]byte, error) {
 	var input io.Reader
 	if body != nil {
@@ -173,7 +200,9 @@ func request(ctx context.Context, c store.ComputerConfig, token, method, path st
 	if e != nil {
 		return nil, errors.New("invalid computer request")
 	}
-	r.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
 	r.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
@@ -183,7 +212,7 @@ func request(ctx context.Context, c store.ComputerConfig, token, method, path st
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("computer service returned HTTP %d", resp.StatusCode)
+		return nil, computerHTTPStatus(resp.StatusCode)
 	}
 	b, e := io.ReadAll(io.LimitReader(resp.Body, max+1))
 	if e != nil || int64(len(b)) > max {

@@ -3,6 +3,7 @@ package webgo
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"io"
@@ -331,20 +332,38 @@ func (a *app) pickImages(scopeID string) {
 }
 
 func readAttachment(path string) (driver.Attachment, error) {
+	return readChatAttachment(path, false)
+}
+
+func readChatAttachment(path string, allowFile bool) (driver.Attachment, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return driver.Attachment{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return driver.Attachment{}, errors.New("请选择普通文件")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return driver.Attachment{}, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 5*1024*1024+1))
+	limit := 5 << 20
+	if allowFile {
+		limit = 6 << 20
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit+1)))
 	if err != nil {
 		return driver.Attachment{}, err
 	}
-	if len(data) > 5*1024*1024 {
-		return driver.Attachment{}, fmt.Errorf("%s exceeds 5 MB", filepath.Base(path))
+	if len(data) > limit {
+		return driver.Attachment{}, fmt.Errorf("%s 超过 %d MiB", filepath.Base(path), limit>>20)
 	}
 	mime := http.DetectContentType(data)
 	if !slices.Contains([]string{"image/png", "image/jpeg", "image/gif", "image/webp"}, mime) {
+		if allowFile && driver.ValidFileName(filepath.Base(path)) {
+			return driver.Attachment{Name: filepath.Base(path), MIME: driver.FileMIME, Data: base64.StdEncoding.EncodeToString(data)}, nil
+		}
 		return driver.Attachment{}, fmt.Errorf("%s is not a supported image", filepath.Base(path))
 	}
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))

@@ -56,7 +56,11 @@ func (h *Harness) resolveReplyLocked(threadID, roomID, id string) (*store.Messag
 func (h *Harness) reference(m store.Message, threadID string) *store.MessageReference {
 	ref := &store.MessageReference{ID: m.ID, BotID: m.BotID, Author: m.From, Text: clip(m.Text, 600)}
 	if ref.Text == "" && len(m.Attachments) > 0 {
-		ref.Text = "[图片] " + clip(m.Attachments[0].Name, 100)
+		label := "[图片] "
+		if m.Attachments[0].MIME == driver.FileMIME {
+			label = "[文件] "
+		}
+		ref.Text = label + clip(m.Attachments[0].Name, 100)
 	}
 	if ref.Text == "" && len(m.Tools) > 0 {
 		ref.Text = "[工具] " + clip(m.Tools[0], 100)
@@ -80,12 +84,18 @@ func (h *Harness) reference(m store.Message, threadID string) *store.MessageRefe
 // messageText grounds both fresh and resumed model sessions in the quote,
 // including when the original message predates context compaction.
 func messageText(m store.Message) string {
+	text := m.Text
+	for i, a := range m.Attachments {
+		if a.MIME == driver.FileMIME {
+			text += fmt.Sprintf("\n[文件 %q · message_id=%s index=%d]", a.Name, m.ID, i)
+		}
+	}
 	if m.ReplyTo == nil {
-		return m.Text
+		return text
 	}
 	author := m.ReplyTo.Author
 	if author == "" {
 		author = "User"
 	}
-	return fmt.Sprintf("In reply to %s: %q\n\n%s", author, strings.TrimSpace(m.ReplyTo.Text), m.Text)
+	return fmt.Sprintf("In reply to %s: %q\n\n%s", author, strings.TrimSpace(m.ReplyTo.Text), text)
 }

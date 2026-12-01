@@ -11,7 +11,9 @@
 - `web/tools.js`：MCP、Composio、自动任务、运行历史与 webhook 设置表单。
 - `web/computer.js`、`web/voice.js`、`web/team.js`、`web/remote.js`：电脑预览与控制、语音与听写、团队分享和远程配对。
 - `webgo/computer.go`、`webgo/voice.go`、`webgo/team.go`、`webgo/remote.go`：这些功能的封闭命令桥接；团队导出使用原生保存对话框。
-- `web/markdown.js`：轻量 Markdown 子集，支持标题、列表、引用、表格、代码块和 HTTP(S) 链接；原始 HTML 始终转义，不执行消息内容。
+- `web/markdown.js` 和 `web/chat-math.js` 在单聊、群聊里排版 Markdown、静态 HTML 和 LaTeX 公式。宽表格与长公式可以横向滚动。HTML 支持文字颜色、对齐及强调，HTML 代码块可同时预览和展开源码。
+- `web/chat-media.js` 展示图片和文件。点击图片可放大，外链图片在点击加载后获取。同一条消息里的 Markdown 或 HTML 可以按文件名引用随附图片。Markdown 与 HTML 文件支持就地预览，较长文件显示前 192 KiB，保存时保留全部内容。
+- Markdown、HTML 解析和公式排版依赖随 WebView 离线打包。升级版本时在 `scripts/chat-format/` 运行 `npm ci` 和 `npm run build`，同步更新 `web/vendor/` 的构建产物与许可证。
 - `webgo/desktop.go`：`Desktop.State`、显式 `Desktop.Action` 命令及文件选择、复制、外部链接操作。
 - `webgo/tools.go`：`Desktop.Tools` 显式命令，连接工具与自动化管理接口。
 - `webgo/window.go`：`webgo.Run` 窗口入口、前端绑定及桌面生命周期；根目录 `main.go` 负责进程与服务启动。

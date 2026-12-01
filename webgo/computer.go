@@ -3,6 +3,8 @@ package webgo
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 
 	"github.com/egoist/mygo"
@@ -15,6 +17,7 @@ import (
 
 // ComputerAction exposes desktop operations without exposing service credentials.
 type ComputerAction struct {
+	RequestID  string               `json:"request_id,omitempty"`
 	Path       string               `json:"path,omitempty"`
 	Kind       string               `json:"kind"`
 	BotID      string               `json:"bot_id"`
@@ -60,6 +63,21 @@ func (d *Desktop) Computer(r ComputerAction) (json.RawMessage, error) {
 			return nil, errors.New("unknown host permission")
 		}
 		e = mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?" + pane)
+	case "takeover-open":
+		v, e = api.OpenTakeover(r.BotID, r.RequestID)
+	case "workspace-diagnostics":
+		v, e = api.WorkspaceDiagnostics(r.BotID)
+	case "workspace-compose":
+		var res string
+		res, e = mygo.App.Path(mygo.PathResources)
+		if e == nil {
+			var data []byte
+			data, e = os.ReadFile(filepath.Join(res, "workspace-image", "workspace", "compose.yaml"))
+			if e != nil {
+				data, e = os.ReadFile(filepath.Join("workspace", "compose.yaml"))
+			}
+			v = string(data)
+		}
 	case "computers":
 		v, e = api.Computers()
 	case "save-computer":
@@ -75,7 +93,7 @@ func (d *Desktop) Computer(r ComputerAction) (json.RawMessage, error) {
 	case "start-workspace":
 		e = api.StartWorkspace(r.BotID)
 	case "stream-open":
-		v, e = api.OpenWorkspaceStream(r.BotID, r.SDP, r.Confirmed)
+		v, e = api.OpenRequestedStream(r.BotID, r.SDP, r.Confirmed, r.RequestID)
 	case "stream-renew", "stream-close":
 		e = api.UpdateWorkspaceStream(r.BotID, r.StreamID, r.Kind == "stream-close")
 	case "capture-to-chat":

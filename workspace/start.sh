@@ -60,6 +60,7 @@ until xprop -root _NET_WORKAREA | awk -F '[=,]' 'NF >= 5 && $3 > 0 && $3 + $5 < 
   i=$((i+1)); [ "$i" -lt 100 ] || { echo "Desktop panels did not start; see /tmp/panel.log" >&2; exit 1; }
   sleep 0.1
 done
+mkdir -p /home/agent/workspace/downloads
 desktop chromium --no-sandbox --disable-dev-shm-usage --no-first-run --disable-sync \
   --disable-background-networking --force-renderer-accessibility --remote-debugging-address=127.0.0.1 \
   --remote-debugging-port=9222 --user-data-dir=/home/agent/profile --window-position=112,70 \

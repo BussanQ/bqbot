@@ -20,7 +20,7 @@ func modelHistory(history []store.Message, t *turn, review bool) []driver.Histor
 			continue
 		}
 		role, text := m.Role, messageText(m)
-		images := slices.Clone(m.Attachments)
+		images := modelImages(m.Attachments)
 		if m.Role == "assistant" {
 			var notes []string
 			for i, name := range slices.Backward(m.Tools) {

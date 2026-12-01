@@ -122,3 +122,27 @@ test("keysyms preserve sided modifiers, navigation and printable Unicode", () =>
   assert.equal(keysym("好"),0x1000000+"好".codePointAt(0));
   assert.equal(keysym("Unidentified"),0);
 });
+
+import { workspaceCommand, showWorkspaceResult } from "../web/workspace.js";
+
+test("workspace upload carries the chosen file, tab and expected receipt", () => {
+  const fields = {target: "second-tab", selector: "#upload", path: "商品.csv", "expect-kind": "text", "expect-value": "已收到文件"};
+  const panel = {querySelector: (selector) => ({value: fields[selector.match(/name="([^"]+)"/)[1]]})};
+  assert.deepEqual(workspaceCommand("browser_upload", panel), {
+    kind: "browser_upload", target: "second-tab", selector: "#upload", path: "商品.csv", expect: {kind: "text", value: "已收到文件"},
+  });
+  fields["expect-value"] = "";
+  assert.throws(() => workspaceCommand("browser_upload", panel), /预期结果/);
+});
+
+test("an unconfirmed submission shows site validation and the observed page", () => {
+  const output = {hidden: true};
+  const panel = {querySelector: () => output};
+  showWorkspaceResult(panel, "browser_click", JSON.stringify({
+    status:"unconfirmed", verified:false, observation:{alerts:["请输入订单编号"], url:"https://example.test/form", text:"订单表单"},
+  }));
+  assert.equal(output.hidden, false);
+  assert.match(output.textContent, /未确认/);
+  assert.match(output.textContent, /请输入订单编号/);
+  assert.match(output.textContent, /example\.test\/form/);
+});

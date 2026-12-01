@@ -3,7 +3,7 @@
   "additionalProperties": false,
   "required": ["kind"],
   "properties": {
-    "kind": { "type": "string", "enum": ["screenshot","click","scroll","key","type","browser_tabs","browser_open","browser_read","browser_click","browser_fill","browser_select","gui_tree","gui_invoke"] },
+    "kind": { "type": "string", "enum": ["screenshot","click","scroll","key","type","browser_tabs","browser_open","browser_read","browser_click","browser_fill","browser_select","browser_upload","browser_focus","gui_tree","gui_invoke"] },
     "x": { "type": "integer", "minimum": 0, "maximum": 32767 },
     "y": { "type": "integer", "minimum": 0, "maximum": 32767 },
     "direction": { "enum": ["up","down"] },
@@ -12,10 +12,14 @@
     "url": { "type": "string", "maxLength": 4096, "description": "HTTP(S) URL for browser_open" },
     "target": { "type": "string", "maxLength": 128, "description": "Page ID from browser_tabs, defaults to the first page" },
     "selector": { "type": "string", "maxLength": 1024, "description": "CSS selector from browser_read" },
+    "path": { "type": "string", "minLength": 1, "maxLength": 1024, "description": "File relative to /home/agent/workspace" },
+    "expect": { "type": "object", "description":"Postcondition for a browser action. Wait up to timeout_ms (default 4000). Timeout yields unconfirmed; read the page before any retry.", "additionalProperties": false, "required":["kind","value"], "properties":{"kind":{"enum":["text","selector","url"]},"value":{"type":"string","minLength":1,"maxLength":1024},"timeout_ms":{"type":"integer","minimum":0,"maximum":8000}} },
     "option": { "type": "string", "maxLength": 1024, "description": "Exact option value from browser_read for browser_select" },
     "ref": { "type": "string", "maxLength": 256, "description": "Current accessible element reference returned by gui_tree" }
   },
   "allOf": [
+    { "if": { "properties": { "kind": { "const": "browser_upload" } } }, "then": { "required": ["selector","path"] } },
+    { "if": { "properties": { "kind": { "const": "browser_focus" } } }, "then": { "required": ["target"] } },
     { "if": { "properties": { "kind": { "const": "browser_select" } } }, "then": { "required": ["selector", "option"] } }
   ]
 }

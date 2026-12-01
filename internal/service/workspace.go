@@ -13,9 +13,10 @@ import (
 )
 
 type streamLease struct {
-	remoteID string
-	config   store.ComputerConfig
-	expires  time.Time
+	remoteID   string
+	takeoverID string
+	config     store.ComputerConfig
+	expires    time.Time
 }
 type workspaceViews struct {
 	sync.Mutex
@@ -23,8 +24,27 @@ type workspaceViews struct {
 	closed bool
 }
 
+func (s *Server) streamConfig(bot, takeoverID string) (store.ComputerConfig, error) {
+	if takeoverID != "" {
+		return s.h.TakeoverComputer(bot, takeoverID)
+	}
+	return s.h.Store.Computer(bot)
+}
+
 func (s *Server) workspaceRoutes(mux *http.ServeMux) {
 	s.workspaceFileRoutes(mux)
+	mux.HandleFunc("POST /v1/computers/{bot}/takeovers/{id}/open", s.withBot(func(w http.ResponseWriter, r *http.Request, b store.Bot) {
+		cfg, err := s.h.OpenTakeover(r.Context(), b.ID, r.PathValue("id"))
+		result(w, cfg, err)
+	}))
+	mux.HandleFunc("POST /v1/computers/{bot}/diagnostics", s.withBot(func(w http.ResponseWriter, r *http.Request, b store.Bot) {
+		cfg, err := s.h.Store.Computer(b.ID)
+		if err != nil {
+			fail(w, invalid(err.Error()))
+			return
+		}
+		result(w, computer.DiagnoseWorkspace(r.Context(), cfg, s.h.Store), nil)
+	}))
 	mux.HandleFunc("POST /v1/computers/{bot}/start", s.withBot(func(w http.ResponseWriter, r *http.Request, b store.Bot) {
 		s.computerMu.Lock()
 		defer s.computerMu.Unlock()
@@ -38,13 +58,14 @@ func (s *Server) workspaceRoutes(mux *http.ServeMux) {
 	}))
 	mux.HandleFunc("POST /v1/computers/{bot}/streams", s.withBot(func(w http.ResponseWriter, r *http.Request, b store.Bot) {
 		var body struct {
+			RequestID string `json:"request_id,omitempty"`
 			SDP       string `json:"sdp"`
 			Confirmed bool   `json:"confirmed"`
 		}
 		if !decode(w, r, &body) {
 			return
 		}
-		cfg, err := s.h.Store.Computer(b.ID)
+		cfg, err := s.streamConfig(b.ID, body.RequestID)
 		if err != nil {
 			fail(w, invalid(err.Error()))
 			return
@@ -55,7 +76,7 @@ func (s *Server) workspaceRoutes(mux *http.ServeMux) {
 			return
 		}
 		s.views.Lock()
-		current, e := s.h.Store.Computer(b.ID)
+		current, e := s.streamConfig(b.ID, body.RequestID)
 		_, botErr := s.h.Bot(b.ID)
 		if s.views.closed || botErr != nil || e != nil || cfg != current {
 			s.views.Unlock()
@@ -73,7 +94,7 @@ func (s *Server) workspaceRoutes(mux *http.ServeMux) {
 			}
 		}
 		localID := store.NewID()
-		s.views.active[localID] = streamLease{remoteID: answer.ID, config: cfg, expires: now.Add(25 * time.Second)}
+		s.views.active[localID] = streamLease{remoteID: answer.ID, takeoverID: body.RequestID, config: cfg, expires: now.Add(25 * time.Second)}
 		answer.ID = localID
 		s.views.Unlock()
 		result(w, answer, nil)
@@ -88,7 +109,7 @@ func (s *Server) workspaceRoutes(mux *http.ServeMux) {
 			fail(w, problem{404, "unknown workspace stream"})
 			return
 		}
-		current, err := s.h.Store.Computer(b.ID)
+		current, err := s.streamConfig(b.ID, v.takeoverID)
 		if closeView || current != v.config || err != nil || time.Now().After(v.expires) {
 			delete(s.views.active, id)
 			s.views.Unlock()
@@ -175,7 +196,12 @@ func (s *Server) revokeWorkspaceViews(bot string) {
 }
 
 func (c *Client) OpenWorkspaceStream(bot, sdp string, confirmed bool) (v computer.StreamAnswer, err error) {
-	err = c.do("POST", "/v1/computers/"+url.PathEscape(bot)+"/streams", map[string]any{"sdp": sdp, "confirmed": confirmed}, &v)
+	return c.OpenRequestedStream(bot, sdp, confirmed, "")
+}
+
+// OpenRequestedStream restricts a conversation-initiated viewer to the pending takeover.
+func (c *Client) OpenRequestedStream(bot, sdp string, confirmed bool, requestID string) (v computer.StreamAnswer, err error) {
+	err = c.do("POST", "/v1/computers/"+url.PathEscape(bot)+"/streams", map[string]any{"sdp": sdp, "confirmed": confirmed, "request_id": requestID}, &v)
 	return
 }
 func (c *Client) UpdateWorkspaceStream(bot, id string, closeView bool) error {

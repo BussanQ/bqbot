@@ -47,6 +47,9 @@ func TestWorkspaceStreamScopeAndRevocation(t *testing.T) {
 	if _, err := api.SaveComputer(cfg); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := api.OpenRequestedStream(first.ID, "offer", true, "stale-request"); err == nil || negotiation.Load() {
+		t.Fatal("opened a stream for a stale takeover", err)
+	}
 	view, err := api.OpenWorkspaceStream(first.ID, "offer", false)
 	if err != nil || view.SDP != "answer" || view.ID == remoteID || view.Control || negotiation.Load() {
 		t.Fatal(view, err)

@@ -1,3 +1,4 @@
+import { deployHelp, diagnoseWorkspace } from "./workspace-diagnostics.js";
 import { bindWorkspaceFiles, workspaceFilesMarkup } from "./workspace-files.js";
 import { bindDesktopInput, desktopPoint } from "./desktop-input.js";
 import { bindBrowserFields, watchWorkspace, workspaceControls, workspaceCommand, showWorkspaceResult } from "./workspace.js";
@@ -8,8 +9,13 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
   const call = (kind, extra = {}) => bridge("Computer", { kind, ...extra });
   const body = () => document.getElementById("dialog-body");
   let generation = 0;
-  let stopVideo;
-  function shutdown() { generation++; stopVideo?.(); stopVideo = null; }
+  let stopVideo, currentTakeover;
+  function diagnostics(bot) {
+    shutdown();
+    const current = generation;
+    stopVideo = diagnoseWorkspace(bot, { openDialog, body, call, active: () => current === generation });
+  }
+  function shutdown() { generation++; currentTakeover = null; const stop = stopVideo; stopVideo = null; return stop?.(); }
   async function home() {
     shutdown();
     const items = await call("computers") || [];
@@ -47,7 +53,7 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
   async function edit(c) {
     shutdown();
     const legacy = c.provider === "host" && !!c.url;
-    openDialog("电脑连接", `<form>${field("类型", "provider", c.managed ? "local-workspace" : c.provider || "host", { select: [["host", "这台电脑（内置）"], ["local-workspace", "Linux 工作区（本机 Docker）"], ["workspace", "已有工作区（远程 Bridge）"], ["boat", "Boat 云桌面"], ["vm", "本地 / 远程 VM（Cua MCP）"]] })}${legacy ? '<label class="check-label" data-legacy><input type="checkbox" name="builtin">将旧本机 HTTP 连接改为内置驱动</label>' : ""}<div data-connection>${field("API / MCP 地址", "url", c.url || "")}${field("凭据环境变量名", "token_env", c.token_env || "")}<div data-boat>${field("Boat Sandbox ID", "sandbox_id", c.sandbox_id || "")}</div></div><label class="check-label"><input type="checkbox" name="enabled" ${c.enabled ? "checked" : ""}>启用此电脑</label><label class="check-label" data-consent><input type="checkbox" name="host_consent" ${c.host_consent ? "checked" : ""}>允许访问这台电脑的屏幕及输入设备</label><p class="form-help" data-host-help>内置本机控制需要系统授权；保存后可在“本机驱动与系统权限”中授权并启动。伙伴操作仍遵循工具审批。</p><p class="form-help" data-local-help>启用后自动创建或启动此伙伴的 Docker 容器。首次构建镜像可能需要几分钟。关闭会停止容器并保留文件。</p><p class="form-help" data-remote-help>Workspace Bridge 填服务根地址和令牌环境变量名。Boat 填已有 Sandbox，VM 填 Cua 的 HTTP MCP 地址。</p>${dialogActions("保存电脑")}</form>`, async (data) => {
+    openDialog("电脑连接", `<form>${field("类型", "provider", c.managed ? "local-workspace" : c.provider || "host", { select: [["host", "这台电脑（内置）"], ["local-workspace", "Linux 工作区（本机 Docker）"], ["workspace", "已有工作区（远程 Bridge）"], ["boat", "Boat 云桌面"], ["vm", "本地 / 远程 VM（Cua MCP）"]] })}${legacy ? '<label class="check-label" data-legacy><input type="checkbox" name="builtin">将旧本机 HTTP 连接改为内置驱动</label>' : ""}<div data-connection>${field("API / MCP 地址", "url", c.url || "")}${field("凭据环境变量名", "token_env", c.token_env || "")}<div data-boat>${field("Boat Sandbox ID", "sandbox_id", c.sandbox_id || "")}</div></div><label class="check-label"><input type="checkbox" name="enabled" ${c.enabled ? "checked" : ""}>启用此电脑</label><label class="check-label" data-consent><input type="checkbox" name="host_consent" ${c.host_consent ? "checked" : ""}>允许访问这台电脑的屏幕及输入设备</label><p class="form-help" data-host-help>内置本机控制需要系统授权；保存后可在“本机驱动与系统权限”中授权并启动。伙伴操作仍遵循工具审批。</p><p class="form-help" data-local-help>启用后自动创建或启动此伙伴的 Docker 容器。首次构建镜像可能需要几分钟。关闭会停止容器并保留文件。</p><p class="form-help" data-remote-help>Workspace Bridge 填服务根地址和令牌环境变量名。Boat 填已有 Sandbox，VM 填 Cua 的 HTTP MCP 地址。</p>${deployHelp}${dialogActions("保存电脑")}</form>`, async (data) => {
       const selected = data.get("provider"), managed = selected === "local-workspace";
       const provider = managed ? "workspace" : selected, builtin = provider === "host" && (!legacy || data.has("builtin"));
       const submitForm = body().querySelector("form");
@@ -55,14 +61,22 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
       if (managed && data.has("enabled")) submitButton.textContent = "正在启动工作区…";
       const saved = await call("save-computer", { config: { bot_id: c.bot_id, provider, ...(managed ? { managed: true } : {}), url: builtin || managed ? "" : data.get("url") || "", token_env: builtin || managed ? "" : data.get("token_env") || "", sandbox_id: provider === "boat" ? data.get("sandbox_id") || "" : "", enabled: data.has("enabled"), host_consent: provider === "host" && data.has("host_consent") } }).finally(() => { submitButton.textContent = "保存电脑"; });
       if (managed && saved.enabled && submitForm.isConnected && submitForm.closest("dialog")?.open) return panel(saved, true);
+      if (!managed && provider === "workspace" && saved?.enabled && submitForm.isConnected && submitForm.closest("dialog")?.open) return diagnostics(saved.bot_id);
       notify("电脑配置已保存");
     });
     const root = body(), form = root.querySelector("form");
+    root.onclick = run(async (event) => {
+      if (!event.target.closest("[data-copy-compose]")) return;
+      await bridge("Copy", await call("workspace-compose"));
+      notify("已复制 workspace/compose.yaml");
+    });
     const update = (event) => {
       const provider = form.elements.provider.value;
       const builtin = provider === "host" && (!legacy || form.elements.builtin.checked);
       const managed = provider === "local-workspace";
       if (event?.target === form.elements.provider && managed) form.elements.enabled.checked = true;
+      root.querySelector("[data-deploy]").hidden = provider !== "workspace";
+      form.querySelector("[type=submit]").textContent = provider === "workspace" && form.elements.enabled?.checked ? "保存并诊断" : "保存电脑";
       root.querySelector("[data-local-help]").hidden = !managed;
       root.querySelector("[data-connection]").hidden = builtin || managed;
       for (const name of ["url", "token_env", "sandbox_id"]) form.elements[name].disabled = builtin || managed || (name === "sandbox_id" && provider !== "boat");
@@ -80,7 +94,7 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
     form.onchange = update;
     update();
   }
-  async function panel(c, ready = false) {
+  async function panel(c, ready = false, takeover = null) {
     shutdown(); const current = generation;
     if (c.managed && !ready) {
       openDialog("Linux 工作区", '<p class="form-help" data-starting>正在启动伙伴的 Docker 容器…</p>');
@@ -93,15 +107,18 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
       }
       if (current !== generation || !progress.isConnected || !progress.closest("dialog")?.open) return;
     }
+    currentTakeover = takeover;
     const bot = getBots().find((b) => b.id === c.bot_id);
     const workspace = c.provider === "workspace";
     openDialog(`${bot?.name || "伙伴"}的电脑`, `<div class="computer-toolbar">
       ${workspace ? '<div class="computer-views" aria-label="电脑视图"><button type="button" class="secondary" data-view="desktop" aria-pressed="true">桌面</button><button type="button" class="secondary" data-view="files" aria-pressed="false">文件</button></div>' : ""}
+      ${takeover ? '<button type="button" class="primary" data-finish-takeover disabled>已完成，继续任务</button>' : ""}
       <span class="form-help" data-computer-status role="status">正在获取画面…</span>
       ${workspace ? '<button type="button" class="secondary" data-takeover aria-pressed="false">接管电脑</button>' : ""}</div>
       <div class="computer-screen" tabindex="-1" aria-label="电脑画面"><img data-computer-frame alt="电脑截图" draggable="false" hidden>
       ${workspace ? '<video data-workspace-video muted autoplay playsinline disablepictureinpicture hidden></video>' : ""}</div>
-      <details class="computer-more"><summary>截图与更多操作</summary>
+      <details class="computer-more" ${takeover ? "hidden" : ""}><summary>截图与更多操作</summary>
+      ${workspace ? '<button type="button" class="secondary" data-diagnose>检测工作区连接</button>' : ""}
       <label class="check-label"><input type="checkbox" data-control>允许点按截图和发送单次操作</label>
       <div class="tool-buttons"><button type="button" class="secondary" data-shot>刷新截图</button>${workspace ? '<button type="button" class="secondary" data-live>连接实时画面</button>' : ""}<button type="button" class="secondary" data-capture>发送截图到当前对话</button><button type="button" class="secondary" data-key="Return">Enter</button><button type="button" class="secondary" data-key="Escape">Esc</button><button type="button" class="secondary" data-scroll="up">向上滚动</button><button type="button" class="secondary" data-scroll="down">向下滚动</button></div>
       <form data-type-form>${field("输入文字", "text", "")}${dialogActions("输入到电脑")}</form>${workspace ? workspaceControls(field) : ""}</details>${workspace ? workspaceFilesMarkup : ""}`);
@@ -114,7 +131,7 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
       return call("action", { bot_id: c.bot_id, action, confirmed: true });
     };
     const refresh = async () => {
-      if (!alive() || pending || live || stage.hidden) return;
+      if (takeover || !alive() || pending || live || stage.hidden) return;
       pending = true;
       try {
         const next = await call("action", { bot_id: c.bot_id, action: { kind: "screenshot" } });
@@ -142,18 +159,21 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
       video.hidden = true;
       liveReason = takeover ? "正在接管桌面…" : "正在连接实时画面…";
       status.textContent = liveReason;
-      stopVideo = watchWorkspace(video, call, c.bot_id, () => {
+      const streamCall = takeover ? (kind, args) => call(kind, {...args, request_id: takeover.id}) : call;
+      stopVideo = watchWorkspace(video, streamCall, c.bot_id, () => {
         if (!alive()) return;
         live = true; liveReason = ""; video.hidden = false; image.hidden = true;
         status.textContent = unbind ? "已接管 · Shift + Esc 释放" : requesting ? "正在接管桌面…" : "WebRTC 实时画面";
       }, (reason) => {
         if (!alive()) return;
-        live = false; video.hidden = true; liveReason = reason + " · 已切换到截图预览";
+        live = false; video.hidden = true; liveReason = reason + (takeover ? " · 请恢复实时连接后接管" : " · 已切换到截图预览");
         requesting = false; setControl(false);
         status.textContent = liveReason; refresh();
       }, takeover ? {
         attach(send) {
           if (!alive()) return;
+          const finish = root.querySelector("[data-finish-takeover]");
+          if (finish) finish.disabled = false;
           unbind = bindDesktopInput(stage, video, send, () => { if (alive()) startVideo(false); });
           setControl(true); status.textContent = "已接管 · Shift + Esc 释放";
         },
@@ -166,6 +186,7 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
       const files = root.querySelector(".workspace-files");
       const refreshFiles = bindWorkspaceFiles(files, (kind, path) => call(kind, { bot_id: c.bot_id, path }));
       const tabs = root.querySelector(".computer-views");
+      if (takeover) tabs.hidden = true;
       tabs.onclick = (event) => {
         const tab = event.target.closest("[data-view]");
         if (!tab || tab.getAttribute("aria-pressed") === "true") return;
@@ -182,6 +203,17 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
     }
     if (workspace) bindBrowserFields(root);
     root.onclick = run(async (e) => {
+      const finish = e.target.closest("[data-finish-takeover]");
+      if (finish && takeover) {
+        finish.disabled = true;
+        try {
+          await stopVideo?.();
+          await takeover.done();
+          if (alive()) root.closest("dialog").close();
+        } finally { finish.disabled = false; }
+        return;
+      }
+      if (e.target.closest("[data-diagnose]")) { diagnostics(c.bot_id); return; }
       if (e.target.closest("[data-takeover]")) { startVideo(!requesting); return; }
       if (e.target.closest("[data-shot]")) {
         if (video) { stopVideo?.(); live = false; liveReason = ""; video.hidden = true; }
@@ -214,7 +246,7 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
       }
     });
     root.querySelector("form").onsubmit = run(async (e) => { e.preventDefault(); const input = e.target.elements.text; await control({ kind: "type", text: input.value }); input.value = ""; await refresh(); });
-    if (workspace) startVideo();
+    if (workspace) startVideo(!!takeover);
     await poll();
   }
   const providers = { host: "这台电脑", workspace: "Linux 工作区", boat: "Boat 云桌面", vm: "VM" };
@@ -232,5 +264,15 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
     if (config?.enabled) return panel(config);
     return edit(config || { bot_id: botId });
   }
-  return { home, shutdown, summary, configure, openFor };
+  async function openTakeover(bot, id, done) {
+    const config = await call("takeover-open", { bot_id: bot, request_id: id });
+    return panel(config, true, {bot, id, done});
+  }
+  function syncTakeover(approvals) {
+    if (currentTakeover && !approvals.some(({bot_id, request}) => bot_id === currentTakeover.bot && request.id === currentTakeover.id)) {
+      shutdown();
+      body().closest("dialog")?.close();
+    }
+  }
+  return { home, shutdown, summary, configure, openFor, openTakeover, syncTakeover };
 }
