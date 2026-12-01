@@ -70,6 +70,18 @@ func (s *Store) SaveProfile(bot Bot) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if bot.Engine == "bqbot" {
+		f, err := s.readProviders()
+		if err != nil {
+			return err
+		}
+		if bot.ModelProvider != "" && bot.ModelProvider != f.Active {
+			return errors.New("模型连接已切换，请重新打开设置")
+		}
+		bot.ModelProvider = f.Active
+	} else {
+		bot.ModelProvider = ""
+	}
 	bots, err := s.readBots()
 	if err != nil {
 		return err
@@ -80,6 +92,10 @@ func (s *Store) SaveProfile(bot Bot) error {
 		}
 		bot.Created = old.Created
 		bot.Primary = old.Primary
+		if bot.Engine == "bqbot" && old.Engine == bot.Engine && old.ModelProvider != bot.ModelProvider && bot.Model == "" && bot.Effort == "" {
+			// Editing unrelated fields on another connection preserves the original override.
+			bot.Model, bot.Effort, bot.ModelProvider = old.Model, old.Effort, old.ModelProvider
+		}
 		bot.Cursor, bot.Handoffs = "", nil
 		if sameSession(old, bot) {
 			bot.Cursor, bot.Handoffs = old.Cursor, old.Handoffs

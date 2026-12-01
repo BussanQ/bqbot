@@ -19,6 +19,50 @@ import (
 	"bqbot/internal/store"
 )
 
+func TestProviderAppliedToPrivateAndRoomTurns(t *testing.T) {
+	models := make(chan string, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		models <- body.Model
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"完成\"},\"finish_reason\":\"stop\"}]}\n\n")
+	}))
+	defer server.Close()
+	h := testHarness(t, &driver.Builtin{})
+	b := store.Bot{ID: "reader", Name: "Reader", Engine: "bqbot", Model: "legacy-pin"}
+	if err := h.SaveProfile(b); err != nil {
+		t.Fatal(err)
+	}
+	p := store.ProviderChange{Action: "save", Name: "Private", Preset: "custom", BaseURL: server.URL, Protocol: driver.ChatCompletions, Model: "private-default"}
+	if _, err := h.Store.UpdateProvider(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Send(b, "你好"); err != nil {
+		t.Fatal(err)
+	}
+	if got := receive(t, models); got != "private-default" {
+		t.Fatal(got)
+	}
+	waitJobs(t, h)
+	p.Model = "group-default"
+	if _, err := h.Store.UpdateProvider(p); err != nil {
+		t.Fatal(err)
+	}
+	room := store.Room{ID: "study", Name: "Study", Members: []string{b.ID}, LeadID: b.ID, ReplyMode: "lead"}
+	if err := h.SaveRoom(room); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.SendRoom(room.ID, "你好", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := receive(t, models); got != "group-default" {
+		t.Fatal(got)
+	}
+	waitJobs(t, h)
+}
+
 func TestThreadContextMemoryCompactionIsolation(t *testing.T) {
 	inputs := make(chan driver.TurnInput, 8)
 	h := testHarness(t, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {

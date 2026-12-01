@@ -31,8 +31,15 @@ The listener only accepts loopback addresses, requires a random bearer token,
 and rejects browser Origin headers and unexpected Host headers. The client
 disables proxies and redirects. JSON requests are bounded to 18 MiB. Attachments
 are limited to four images, 5 MiB each and 12 MiB combined, with content/MIME and
-image validation. Credentials are environment-variable references, not literal
-API keys. Model IDs can be custom; known models validate effort against their
+image validation. Engine settings accept environment-variable references. The
+bqbot provider editor uses authenticated GET/POST `/v1/engines/bqbot/providers`.
+It returns connection metadata and key-presence flags. Literal keys are write-only.
+`providers.json` contains AES-256-GCM ciphertext bound to the connection and
+endpoint. The first encrypted save creates a random 32-byte master key in
+`.config.key` beside `providers.json`, under `BQBOT_HOME` (default `~/.bqbot`).
+Both files are created with mode 0600 on Unix. A legacy profile is resealed
+with the local master on first use or save.
+Model IDs can be custom. Known models validate effort against their
 catalog. Engine paths and catalogs are stored in `settings.json`.
 
 `WriteDiscovery` atomically publishes a 0600 file in a private directory and

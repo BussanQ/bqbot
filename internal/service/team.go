@@ -94,7 +94,7 @@ func (s *Server) applyTeam(d team.Document) (out TeamImportResult, err error) {
 	if err = d.Validate(); err != nil {
 		return out, invalid(err.Error())
 	}
-	settings, err := s.h.Store.Settings()
+	settings, err := s.h.Store.EffectiveSettings()
 	if err != nil {
 		return out, err
 	}

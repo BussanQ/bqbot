@@ -30,10 +30,19 @@ func (s *Server) modelRoutes(mux *http.ServeMux) {
 			fail(w, err)
 			return
 		}
-		list, err := driver.DiscoverModels(r.Context(), d, settings[d.Name()])
+		cfg := settings[d.Name()]
+		if d.Name() == "bqbot" {
+			cfg, err = s.h.Store.BuiltinProvider(cfg, true)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+		}
+		list, err := driver.DiscoverModels(r.Context(), d, cfg)
+		cfg.ProviderKey = ""
 		catalog := modelCatalog{ModelInventory: list}
 		if err == nil && list.Source == "agent" {
-			s.modelCapabilities.Store(d.Name(), cachedModelCatalog{settings[d.Name()], list})
+			s.modelCapabilities.Store(d.Name(), cachedModelCatalog{cfg, list})
 		}
 		if err != nil {
 			catalog.Notice = "未能读取 Agent 目录，当前显示配置或内置模型。"
@@ -46,7 +55,7 @@ func (s *Server) modelRoutes(mux *http.ServeMux) {
 			return
 		}
 		err := s.h.UpdateModelOptions(r.PathValue("bot"), options, func(b store.Bot) error {
-			settings, err := s.h.Store.Settings()
+			settings, err := s.h.Store.EffectiveSettings()
 			if err != nil {
 				return err
 			}

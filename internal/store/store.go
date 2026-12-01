@@ -17,23 +17,25 @@ import (
 	"time"
 
 	"bqbot/internal/driver"
+	"github.com/egoist/mygo"
 )
 
 // Bot is an agent the person chats with.
 type Bot struct {
-	Primary      bool   `json:"primary,omitempty"`
-	Pinned       bool   `json:"pinned,omitempty"`
-	Unread       bool   `json:"unread,omitempty"`
-	Hidden       bool   `json:"hidden,omitempty"`
-	Avatar       string `json:"avatar,omitempty"`
-	Effort       string `json:"effort,omitempty"`
-	ApprovalMode string `json:"approval_mode,omitempty"`
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Engine       string `json:"engine"`            // driver name: claude, codex, pi, echo
-	Model        string `json:"model,omitempty"`   // "" is the engine's default
-	Persona      string `json:"persona,omitempty"` // system prompt
-	Cursor       string `json:"cursor,omitempty"`  // provider-native session to resume
+	Primary       bool   `json:"primary,omitempty"`
+	Pinned        bool   `json:"pinned,omitempty"`
+	Unread        bool   `json:"unread,omitempty"`
+	Hidden        bool   `json:"hidden,omitempty"`
+	Avatar        string `json:"avatar,omitempty"`
+	Effort        string `json:"effort,omitempty"`
+	ApprovalMode  string `json:"approval_mode,omitempty"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Engine        string `json:"engine"`                   // driver name: claude, codex, pi, echo
+	Model         string `json:"model,omitempty"`          // "" is the engine's default
+	ModelProvider string `json:"model_provider,omitempty"` // Connection that supplied a bqbot model override.
+	Persona       string `json:"persona,omitempty"`        // system prompt
+	Cursor        string `json:"cursor,omitempty"`         // provider-native session to resume
 	// Handoffs are the sessions in which the bot answers other bots, apart
 	// from its conversation with the person: the asking bot's ID to the
 	// session to resume.
@@ -75,8 +77,10 @@ type ToolResult struct {
 
 // Store is the app's data directory. Its methods are safe for concurrent use.
 type Store struct {
-	dir string
-	mu  sync.Mutex
+	dir               string
+	mu                sync.Mutex
+	providerMu        sync.Mutex
+	legacyProviderKey func(string) ([]byte, error)
 }
 
 // DefaultDir is $BQBOT_HOME, or ~/.bqbot.
@@ -98,7 +102,7 @@ func Open(dir string) (*Store, error) {
 			return nil, err
 		}
 	}
-	return &Store{dir: dir}, nil
+	return &Store{dir: dir, legacyProviderKey: mygo.Secrets.Service("bqbot.model-providers").Get}, nil
 }
 
 func (s *Store) botsPath() string { return filepath.Join(s.dir, "bots.json") }
@@ -107,7 +111,21 @@ func (s *Store) botsPath() string { return filepath.Join(s.dir, "bots.json") }
 func (s *Store) Bots() ([]Bot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.readBots()
+	bots, err := s.readBots()
+	if err != nil {
+		return nil, err
+	}
+	f, err := s.readProviders()
+	if err != nil {
+		return nil, err
+	}
+	for i := range bots {
+		b := &bots[i]
+		if b.Engine == "bqbot" && b.ModelProvider != f.Active {
+			b.Model, b.Effort, b.ModelProvider = "", "", f.Active
+		}
+	}
+	return bots, nil
 }
 
 func (s *Store) readBots() ([]Bot, error) {

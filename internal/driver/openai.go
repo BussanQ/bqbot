@@ -9,13 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"os"
+
 	"strings"
 )
 
 // OpenAI is a stateless OpenAI-compatible chat completions streaming driver.
-// Each turn replays History; API keys are read from the configured environment variable.
+// Each turn replays history using the selected provider connection.
 type OpenAI struct{ Client *http.Client }
 
 // API is the OpenAI-compatible driver.
@@ -39,25 +38,59 @@ func imageDataURL(a Attachment) (string, error) {
 	return "data:" + a.MIME + ";base64," + a.Data, nil
 }
 
-func apiMessage(role, text string, images []Attachment) (map[string]any, error) {
-	if len(images) == 0 {
-		return map[string]any{"role": role, "content": text}, nil
-	}
-	content := []any{map[string]any{"type": "text", "text": text}}
-	for _, a := range images {
-		data, err := imageDataURL(a)
-		if err != nil {
-			return nil, err
-		}
-		content = append(content, map[string]any{"type": "image_url", "image_url": map[string]string{"url": data}})
-	}
-	return map[string]any{"role": role, "content": content}, nil
+type providerMessage struct {
+	Role      string        `json:"role"`
+	Content   any           `json:"content"`
+	ToolCalls []apiToolCall `json:"tool_calls,omitempty"`
+	ToolID    string        `json:"tool_call_id,omitempty"`
+	// Responses reasoning items and Anthropic signed thinking belong to this turn only.
+	Native []json.RawMessage `json:"-"`
 }
 
-func apiHistory(in TurnInput) ([]any, error) {
-	messages := make([]any, 0, len(in.History)+2)
+type imagePart struct {
+	Type  string            `json:"type"`
+	Text  string            `json:"text,omitempty"`
+	Image *providerImageURL `json:"image_url,omitempty"`
+}
+
+type providerImageURL struct {
+	URL string `json:"url"`
+}
+
+type functionTool struct {
+	Type     string `json:"type"`
+	Function struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Parameters  json.RawMessage `json:"parameters"`
+	} `json:"function"`
+}
+
+func apiMessage(role, text string, images []Attachment) (providerMessage, error) {
+	m := providerMessage{Role: role, Content: text}
+	if len(images) == 0 {
+		return m, nil
+	}
+	var content []imagePart
+	if text != "" {
+		content = append(content, imagePart{Type: "text", Text: text})
+	}
+	for _, a := range images {
+		url, err := imageDataURL(a)
+		if err != nil {
+			return m, err
+		}
+		part := imagePart{Type: "image_url", Image: &providerImageURL{URL: url}}
+		content = append(content, part)
+	}
+	m.Content = content
+	return m, nil
+}
+
+func apiHistory(in TurnInput) ([]providerMessage, error) {
+	messages := make([]providerMessage, 0, len(in.History)+2)
 	if in.System != "" {
-		messages = append(messages, map[string]string{"role": "system", "content": in.System})
+		messages = append(messages, providerMessage{Role: "system", Content: in.System})
 	}
 	for _, h := range in.History {
 		if h.Role != "user" && h.Role != "assistant" {
@@ -65,23 +98,20 @@ func apiHistory(in TurnInput) ([]any, error) {
 		}
 		role, content := h.Role, h.Text
 		if role == "assistant" && len(h.Attachments) > 0 {
-			// Chat Completions accepts input images on user messages. Keep
-			// the assistant's words and the tool observation distinct.
-			messages = append(messages, map[string]string{"role": role, "content": content})
+			messages = append(messages, providerMessage{Role: role, Content: content})
 			role, content = "user", "Images returned by tools during the preceding assistant reply:"
 		}
-		msg, err := apiMessage(role, content, h.Attachments)
+		m, err := apiMessage(role, content, h.Attachments)
 		if err != nil {
 			return nil, err
 		}
-		messages = append(messages, msg)
+		messages = append(messages, m)
 	}
-	msg, err := apiMessage("user", in.Text, in.Attachments)
+	m, err := apiMessage("user", in.Text, in.Attachments)
 	if err != nil {
 		return nil, err
 	}
-	messages = append(messages, msg)
-	return messages, nil
+	return append(messages, m), nil
 }
 
 func (d *OpenAI) Run(ctx context.Context, in TurnInput, emit func(Event)) error {
@@ -92,40 +122,20 @@ func (d *OpenAI) Run(ctx context.Context, in TurnInput, emit func(Event)) error 
 	return d.round(ctx, in, messages, nil, nil, emit)
 }
 
-func (d *OpenAI) round(ctx context.Context, in TurnInput, messages []any, tools []any, calls *apiToolRound, emit func(Event)) error {
-	base := strings.TrimRight(in.Settings.BaseURL, "/")
-	if base == "" {
-		base = "https://api.openai.com/v1"
-	}
-	u, err := url.Parse(base)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
-		return fmt.Errorf("invalid API base URL")
-	}
-	if !strings.HasSuffix(u.Path, "/chat/completions") {
-		u.Path = strings.TrimRight(u.Path, "/") + "/chat/completions"
-	}
-	keyEnv := in.Settings.APIKeyEnv
-	if keyEnv == "" && (calls == nil || (u.Scheme == "https" && strings.EqualFold(u.Host, "api.openai.com"))) {
-		keyEnv = "OPENAI_API_KEY"
-	}
-	key := os.Getenv(keyEnv)
-	if in.Settings.APIKeyEnv != "" && key == "" {
-		return fmt.Errorf("API key environment variable %s is empty", keyEnv)
+func (d *OpenAI) round(ctx context.Context, in TurnInput, messages []providerMessage, tools []functionTool, calls *apiToolRound, emit func(Event)) error {
+	cfg := in.Settings
+	u, err := providerEndpoint(cfg, false)
+	if err != nil {
+		return err
 	}
 	model := in.Model
 	if model == "" {
 		model = "gpt-4.1"
-		if models := Catalog("api", in.Settings); len(models) != 0 {
-			model = models[0].ID
+		if catalog := Catalog("api", cfg); len(catalog) > 0 {
+			model = catalog[0].ID
 		}
 	}
-	body := map[string]any{"model": model, "messages": messages, "stream": true}
-	if len(tools) > 0 {
-		body["tools"] = tools
-	}
-	if in.Effort != "" {
-		body["reasoning_effort"] = in.Effort
-	}
+	body := providerBody(cfg.Protocol, model, in.Effort, messages, tools)
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -136,15 +146,17 @@ func (d *OpenAI) round(ctx context.Context, in TurnInput, messages []any, tools 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-	if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
+	if err := setProviderAuth(req, cfg, calls == nil); err != nil {
+		return err
 	}
 	client := d.Client
 	if client == nil {
 		client = http.DefaultClient
-		if calls != nil {
-			client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		}
+	}
+	if cfg.Protocol != "" || (calls != nil && d.Client == nil) {
+		local := *client
+		local.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &local
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -158,15 +170,15 @@ func (d *OpenAI) round(ctx context.Context, in TurnInput, messages []any, tools 
 		// Do not echo provider bodies, which can contain credentials or request contents.
 		return fmt.Errorf("%w: API HTTP %d", ErrTurnFailed, resp.StatusCode)
 	}
-	reader := bufio.NewReader(resp.Body)
-	var data []string
+	if cfg.Protocol == Responses || cfg.Protocol == AnthropicMessages {
+		return readNativeRound(ctx, resp.Body, cfg.Protocol, calls, len(tools) > 0, emit)
+	}
+	return readChatRound(ctx, resp.Body, calls, len(tools) > 0, emit)
+}
+
+func readChatRound(ctx context.Context, stream io.Reader, calls *apiToolRound, hasTools bool, emit func(Event)) error {
 	finished := false
-	consume := func() error {
-		if len(data) == 0 {
-			return nil
-		}
-		payload := strings.Join(data, "\n")
-		data = nil
+	consume := func(payload string) error {
 		if payload == "[DONE]" {
 			if calls != nil && len(calls.Calls) != 0 && !calls.Complete {
 				return fmt.Errorf("%w: incomplete tool call", ErrTurnFailed)
@@ -195,7 +207,7 @@ func (d *OpenAI) round(ctx context.Context, in TurnInput, messages []any, tools 
 		}
 		c := chunk.Choices[0]
 		if len(c.Delta.ToolCalls) != 0 && string(c.Delta.ToolCalls) != "null" && string(c.Delta.ToolCalls) != "[]" {
-			if calls == nil || len(tools) == 0 {
+			if calls == nil || !hasTools {
 				return fmt.Errorf("%w: API tool calls are unsupported", ErrTurnFailed)
 			}
 			if err := calls.add(c.Delta.ToolCalls); err != nil {
@@ -209,45 +221,56 @@ func (d *OpenAI) round(ctx context.Context, in TurnInput, messages []any, tools 
 			if calls != nil && *c.FinishReason == "tool_calls" && len(calls.Calls) > 0 {
 				calls.Complete = true
 			} else if *c.FinishReason != "stop" || (calls != nil && len(calls.Calls) > 0) {
-				return fmt.Errorf("%w: API finish reason %s", ErrTurnFailed, *c.FinishReason)
+				return fmt.Errorf("%w: unexpected API finish reason", ErrTurnFailed)
 			}
 			finished = true
 		}
 		return nil
 	}
-	for {
-		line, readErr := reader.ReadString('\n')
-		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-		if line == "" {
-			if err := consume(); err != nil {
-				return err
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if finished {
-				return nil
-			}
-		} else if strings.HasPrefix(line, "data:") {
-			data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+	return readProviderEvents(ctx, stream, func(payload string) (bool, error) { err := consume(payload); return finished, err })
+}
+
+func readProviderEvents(ctx context.Context, stream io.Reader, consume func(string) (bool, error)) error {
+	scanner := bufio.NewScanner(stream)
+	scanner.Buffer(make([]byte, 16<<10), 16<<20)
+	var data []string
+	size := 0
+	flush := func() (bool, error) {
+		if len(data) == 0 {
+			return false, nil
 		}
-		if readErr != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if err := consume(); err != nil {
+		done, err := consume(strings.Join(data, "\n"))
+		data = nil
+		size = 0
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return done, err
+	}
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			done, err := flush()
+			if err != nil || done {
 				return err
 			}
-			if err := ctx.Err(); err != nil {
-				return err
+		} else if value, ok := strings.CutPrefix(line, "data:"); ok {
+			size += len(value) + 1
+			if size > 16<<20 {
+				return fmt.Errorf("%w: API event too large", ErrTurnFailed)
 			}
-			if readErr != io.EOF {
-				return fmt.Errorf("API stream: %w", readErr)
-			}
-			if !finished {
-				return fmt.Errorf("%w: API stream ended before completion", ErrTurnFailed)
-			}
-			return nil
+			data = append(data, strings.TrimPrefix(value, " "))
 		}
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if scanner.Err() != nil {
+		return fmt.Errorf("%w: API stream interrupted", ErrTurnFailed)
+	}
+	done, err := flush()
+	if err != nil || done {
+		return err
+	}
+	return fmt.Errorf("%w: API stream ended before completion", ErrTurnFailed)
 }

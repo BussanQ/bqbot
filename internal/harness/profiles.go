@@ -94,6 +94,9 @@ func (h *Harness) UpdateModelOptions(id string, options store.Bot, validate func
 	if b.Engine != options.Engine {
 		return errors.New("伙伴的 Agent 已切换，请重新打开模型列表")
 	}
+	if options.ModelProvider != "" && options.ModelProvider != b.ModelProvider {
+		return errors.New("模型连接已切换，请重新打开模型列表")
+	}
 	b.Model, b.Effort, b.ApprovalMode = options.Model, options.Effort, options.ApprovalMode
 	if err = validate(b); err != nil {
 		return err

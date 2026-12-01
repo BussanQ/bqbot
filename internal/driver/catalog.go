@@ -33,6 +33,9 @@ func Catalog(engine string, settings EngineSettings) []Model {
 		}
 		seen[id] = true
 		levels := efforts
+		if settings.Protocol == AnthropicMessages {
+			levels = nil
+		}
 		if (engine == "api" || engine == "openai" || engine == "bqbot") && (id == "gpt-4.1" || id == "gpt-4.1-mini") {
 			levels = nil
 		}

@@ -1,6 +1,7 @@
 import { installSelectMenus } from "./select-menu.js";
 import { createMentionPicker } from "./mentions.js";
 import { createModelPicker } from "./model-picker.js";
+import { bindProviderSettings } from "./provider-settings.js";
 import { attachmentsHTML, bindChatMedia } from "./chat-media.js";
 import { escapeHTML as esc, markdown } from "./markdown.js";
 import { createToolsUI } from "./tools.js";
@@ -641,15 +642,15 @@ async function openSettings(preferred, fromPicker = false) {
   const generation = dialogGeneration;
   const settings = await action({ kind: "settings" });
   if (generation !== dialogGeneration) return;
-  const engines = (state.engines?.map((e) => e.name) || ["bqbot", "claude", "codex", "pi", "grok", "openai"]).filter((name) => name !== "echo");
-  let selected = preferred || engines[0];
+  const engines = (state.engines?.length ? state.engines.map(e => e.name) : ["bqbot", "claude", "codex", "pi", "grok", "openai"]).filter(name => name !== "echo");
+  let selected = preferred || (engines.includes("bqbot") ? "bqbot" : engines[0]);
   const select = !preferred && engines.length ? field("选择 Agent", "engine", selected, {
     select: engines.map((id) => [id, agentName(id)]),
   }) : "";
   openDialog(
-    preferred ? `配置 ${agentName(preferred)}` : "引擎设置",
+    preferred === "bqbot" ? "bqbot 模型提供商" : preferred ? `配置 ${agentName(preferred)}` : "引擎设置",
     `<form>${select}<div id="engine-settings"></div>
-      ${fromPicker ? '<div class="dialog-actions"><button type="button" class="secondary" data-back-agents>返回列表</button><button type="submit" class="primary">保存并重新检测</button></div>' : selected ? dialogActions(preferred ? "保存并重新检测" : "保存设置") : ""}</form>`,
+      <div data-engine-actions>${fromPicker ? '<div class="dialog-actions"><button type="button" class="secondary" data-back-agents>返回列表</button><button type="submit" class="primary">保存并重新检测</button></div>' : selected ? dialogActions(preferred ? "保存并重新检测" : "保存设置") : ""}</div></form>`,
     async () => {
       keep();
       await mutate({ kind: "save-settings", settings });
@@ -663,8 +664,9 @@ async function openSettings(preferred, fromPicker = false) {
     button.setAttribute("aria-current", button.hasAttribute("data-engine-home") ? "page" : "false");
   }
   const form = $("dialog-body").querySelector("form");
+  const saveLegacy = form.onsubmit;
   const keep = () => {
-    if (!selected) return;
+    if (!selected || selected === "bqbot") return;
     const cfg = { ...settings[selected] };
     for (const key of ["path", "base_url", "api_key_env"]) {
       if (form.elements[key]) cfg[key] = form.elements[key].value.trim();
@@ -674,8 +676,31 @@ async function openSettings(preferred, fromPicker = false) {
   };
   const load = () => {
     if (!selected) return;
+    form.querySelector("[data-engine-actions]").hidden = selected === "bqbot";
+    form.onsubmit = saveLegacy;
+    if (selected === "bqbot") {
+      form.onsubmit = e => e.preventDefault();
+      const root = document.createElement("div");
+      root.className = "provider-editor";
+      root.setAttribute("role", "group");
+      root.textContent = "正在读取模型连接…";
+      $("engine-settings").replaceChildren(root);
+      action({kind: "providers"}).then(providerState => {
+        if (!root.isConnected || !$("dialog").open) return;
+        bindProviderSettings(root, form, providerState, {
+          legacy: settings.bqbot, fromPicker, icon,
+          update: async provider => {
+            const result = await mutate({kind: "update-provider", provider});
+            modelPicker.clear(); renderComposer();
+            notify(provider.action === "remove" ? "模型连接已移除" : provider.action === "save" ? "已保存并使用模型连接" : "模型连接已切换");
+            return result;
+          },
+        });
+      }).catch(e => { if (root.isConnected) root.textContent = e.message; });
+      return;
+    }
     const s = settings[selected] || {};
-    const connection = selected === "openai" || selected === "bqbot"
+    const connection = selected === "openai"
       ? `${field("API 地址", "base_url", s.base_url, { placeholder: "https://api.openai.com/v1" })}${field("密钥环境变量名称", "api_key_env", s.api_key_env, { placeholder: "OPENAI_API_KEY" })}<p class="form-help">密钥由本地服务从环境变量读取，只需在此填写变量名。</p>`
       : `${field("CLI 路径", "path", s.path, { placeholder: `默认使用 PATH 中的 ${selected}` })}<p class="form-help">先在终端完成 CLI 安装和登录。如果已安装但未被检测到，可填写可执行文件的完整路径。</p>`;
     $("engine-settings").innerHTML = connection +
@@ -1094,6 +1119,8 @@ $("show-hidden").onclick = run(async () => {
 $("close-dialog").onclick = () => $("dialog").close();
 $("dialog").addEventListener("close", () => {
   if (!$("dialog").open) {
+    const providerKey = $("dialog-body").querySelector('[name="provider_key"]');
+    if (providerKey) providerKey.value = "";
     computerUI.shutdown();
     $("settings-nav").hidden = true;
     syncAgentFields = null;

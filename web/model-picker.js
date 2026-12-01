@@ -95,7 +95,7 @@ export function createModelPicker({ getBot, getKey, getEngines, read, save, upda
     if (pending || !bot || bot.id !== scope?.id || bot.engine !== scope.engine) return;
     const model = select.value;
     const level = event.target === select && !levels(bot, model).includes(effort.value) ? "" : effort.value;
-    const options = { engine: bot.engine, model, effort: level, approval_mode: policy.value };
+    const options = { engine: bot.engine, model, effort: level, approval_mode: policy.value, model_provider: bot.model_provider };
     pending = { id: bot.id, ...options }; error = ""; render(bot, true, false);
     try { await save(bot.id, options); }
     catch (e) { if (owner === scope) error = e.message || String(e); }

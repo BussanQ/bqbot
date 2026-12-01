@@ -2032,6 +2032,39 @@ dialog:has(.computer-screen) #settings-nav { display: none; }
 dialog:has(.computer-screen) .dialog-shell { height: auto; }
 dialog:has(.computer-screen) { width: min(1080px, calc(100vw - 32px)); }
 .dialog-content h3 { font-size: 15px; }
+.provider-editor { margin-top: 14px; }
+#dialog:has(.provider-editor) .dialog-shell { height: min(665px, calc(88vh - 68px)); }
+.provider-fields { display: grid; gap: 14px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.provider-fields .form-field { margin: 0; min-width: 0; }
+.provider-current { display: flex; align-items: center; gap: 12px; background: var(--accent-soft); padding: 12px 14px; border-radius: 12px; }
+.provider-mark { display: grid; place-items: center; color: var(--accent); width: 36px; height: 36px; flex: none; background: var(--surface); border-radius: 10px; }
+.provider-mark svg { width: 18px; height: 18px; }
+.provider-current > div { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.provider-current small, .provider-current > div > span { font-size: 12px; color: var(--accent); overflow-wrap: anywhere; }
+.provider-current strong { font-size: 15px; overflow-wrap: anywhere; }
+.provider-link, .provider-remove { font-size: 12px; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.provider-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-width: 0; }
+.provider-fields :is(input:not([type=checkbox]),select) { height: 40px; border-radius: 9px; }
+.provider-password { position: relative; display: block; }
+.provider-password input { padding-inline-end: 54px; }
+.provider-password button { position: absolute; right: 4px; top: 4px; bottom: 4px; color: var(--accent); font-size: 12px; padding: 0 9px; border-radius: 7px; }
+.provider-password button:hover, .provider-model [role=option]:hover { background: var(--accent-soft); }
+.provider-key-note { margin-top: -9px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; color: var(--muted); }
+.provider-key-note small, .provider-key-note label { font-size: 12px; }
+.provider-key-note label { display: inline-flex; gap: 5px; align-items: center; }
+.provider-key-note input { width: 15px; height: 15px; }
+.provider-model { position: relative; min-width: 0; }
+.provider-model [role=listbox] { position: absolute; top: 100%; z-index: 5; width: 100%; max-height: 162px; overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); box-shadow: var(--shadow); }
+.provider-model [role=option] { cursor: pointer; border-radius: 5px; font-size: 13px; padding: 5px 8px; overflow-wrap: anywhere; }
+.provider-model [role=listbox].above { top: auto; bottom: 40px; }
+.provider-model [aria-selected=true] { background: var(--accent-soft); }
+.provider-interface { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.provider-interface summary { cursor: pointer; color: var(--text); padding: 10px 13px; font-size: 13px; font-weight: 600; }
+.provider-interface > div { padding: 0 13px 12px; display: grid; gap: 10px; }
+.provider-actions { position: sticky; bottom: -8px; z-index: 2; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 9px 0; border-top: 1px solid var(--line); background: var(--surface); }
+.provider-remove { margin-right: auto; color: var(--danger); }
+.provider-error { margin: 0; }
+@media (max-width: 740px) { .provider-pair { grid-template-columns: 1fr; } }
 .form-field > span, .member-picker legend { font-size: 13px; font-weight: 600; }
 .check-label { cursor: pointer; }
 input[type=checkbox] { accent-color: var(--accent); }

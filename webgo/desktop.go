@@ -166,6 +166,7 @@ type WebAction struct {
 	Memory      store.Memory                     `json:"memory"`
 	Decision    driver.ApprovalDecision          `json:"decision"`
 	Settings    map[string]driver.EngineSettings `json:"settings"`
+	Provider    *store.ProviderChange            `json:"provider,omitempty"`
 	Routing     store.DecisionSettings           `json:"routing"`
 	Attachments []driver.Attachment              `json:"attachments"`
 }
@@ -291,6 +292,17 @@ func (d *Desktop) Action(r WebAction) (json.RawMessage, error) {
 		}
 	case "settings":
 		result, err = a.api.Settings()
+	case "providers":
+		result, err = a.api.Providers()
+	case "update-provider":
+		if r.Provider == nil {
+			return nil, errors.New("缺少模型连接配置")
+		}
+		result, err = a.api.UpdateProvider(*r.Provider)
+		if err == nil {
+			refresh = true
+			a.probeEngines()
+		}
 	case "probe-engines":
 		if !a.probing {
 			a.probeEngines()

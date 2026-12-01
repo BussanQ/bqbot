@@ -50,10 +50,14 @@ type Model struct {
 
 // EngineSettings configure an engine without putting credentials in UI responses.
 type EngineSettings struct {
-	Path      string   `json:"path,omitempty"`
-	BaseURL   string   `json:"base_url,omitempty"`
-	APIKeyEnv string   `json:"api_key_env,omitempty"`
-	Models    []string `json:"models,omitempty"`
+	// These fields are resolved for one local request and never serialized.
+	Protocol    string   `json:"-"`
+	ProviderID  string   `json:"-"`
+	ProviderKey string   `json:"-"`
+	Path        string   `json:"path,omitempty"`
+	BaseURL     string   `json:"base_url,omitempty"`
+	APIKeyEnv   string   `json:"api_key_env,omitempty"`
+	Models      []string `json:"models,omitempty"`
 }
 
 // ErrSessionExpired means a provider rejected its continuation before producing output.

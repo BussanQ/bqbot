@@ -7,7 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
+
 	"os"
 	"os/exec"
 
@@ -432,28 +432,16 @@ func grokInventory(ctx context.Context, d Driver, cfg EngineSettings, v *ModelIn
 }
 
 func apiInventory(ctx context.Context, cfg EngineSettings, name string, v *ModelInventory) error {
-	base := strings.TrimSuffix(strings.TrimRight(cfg.BaseURL, "/"), "/chat/completions")
-	if base == "" {
-		base = "https://api.openai.com/v1"
-	}
-	u, err := url.Parse(base + "/models")
-	if err != nil || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return errors.New("invalid API address")
-	}
-	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+	u, err := providerEndpoint(cfg, true)
 	if err != nil {
 		return err
 	}
-	key := cfg.APIKeyEnv
-	if key == "" && u.Scheme == "https" && u.Host == "api.openai.com" {
-		key = "OPENAI_API_KEY"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return err
 	}
-	if key != "" {
-		val := os.Getenv(key)
-		if val == "" {
-			return errors.New("missing model service key")
-		}
-		req.Header.Set("Authorization", "Bearer "+val)
+	if err = setProviderAuth(req, cfg, false); err != nil {
+		return err
 	}
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
@@ -466,9 +454,10 @@ func apiInventory(ctx context.Context, cfg EngineSettings, name string, v *Model
 	}
 	var data struct {
 		Data []struct {
-			ID      string
-			Name    string
-			Efforts []string `json:"supported_reasoning_efforts"`
+			ID          string
+			Name        string
+			DisplayName string   `json:"display_name"`
+			Efforts     []string `json:"supported_reasoning_efforts"`
 		}
 	}
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&data); err != nil {
@@ -483,6 +472,9 @@ func apiInventory(ctx context.Context, cfg EngineSettings, name string, v *Model
 					break
 				}
 			}
+		}
+		if m.Name == "" {
+			m.Name = m.DisplayName
 		}
 		v.add(name, m.ID, m.Name, m.Efforts)
 	}

@@ -1,4 +1,4 @@
-// The built-in agent uses a chat completions model and only the MCP server
+// The built-in agent uses the configured model and only the MCP server
 // granted to this turn. Provider tool IDs are never credentials.
 package driver
 
@@ -35,6 +35,7 @@ type apiToolCall struct {
 type apiToolRound struct {
 	Calls    []apiToolCall
 	Complete bool
+	Native   []json.RawMessage
 }
 
 const askUser = "ask_user"
@@ -133,7 +134,7 @@ func workspaceInstructions(dir string) (string, error) {
 
 func (d *Builtin) Run(ctx context.Context, in TurnInput, emit func(Event)) error {
 	if in.Settings.BaseURL == "" && in.Settings.APIKeyEnv == "" && os.Getenv("OPENAI_API_KEY") == "" {
-		return errors.New("请在「引擎设置 → bqbot」配置模型服务，或设置 OPENAI_API_KEY 后重新启动 bqbot")
+		return errors.New("请打开「模型服务」，选择提供商、填写模型和密钥，然后点击「保存并使用」")
 	}
 	instructions, err := workspaceInstructions(in.Dir)
 	if err != nil {
@@ -147,11 +148,13 @@ func (d *Builtin) Run(ctx context.Context, in TurnInput, emit func(Event)) error
 		return err
 	}
 	var client *mcpgateway.Client
-	var tools []any
+	var tools []functionTool
 	allowed := map[string]bool{}
 	addTool := func(name, description string, schema json.RawMessage) {
 		allowed[name] = true
-		tools = append(tools, map[string]any{"type": "function", "function": map[string]any{"name": name, "description": description, "parameters": schema}})
+		tool := functionTool{Type: "function"}
+		tool.Function.Name, tool.Function.Description, tool.Function.Parameters = name, description, schema
+		tools = append(tools, tool)
 	}
 	if in.MCP != nil {
 		client, err = mcpgateway.Open(ctx, mcpgateway.Config{Transport: "stdio", Command: in.MCP.Command, Args: in.MCP.Args})
@@ -199,7 +202,7 @@ func (d *Builtin) Run(ctx context.Context, in TurnInput, emit func(Event)) error
 			seen[c.ID] = true
 			asking = asking || c.Function.Name == askUser || c.Function.Name == mcp.ToolTakeover
 		}
-		messages = append(messages, map[string]any{"role": "assistant", "content": text.String(), "tool_calls": round.Calls})
+		messages = append(messages, providerMessage{Role: "assistant", Content: text.String(), ToolCalls: round.Calls, Native: round.Native})
 		var images []Attachment
 		imageBytes := 0
 		for _, c := range round.Calls {
@@ -250,11 +253,11 @@ func (d *Builtin) Run(ctx context.Context, in TurnInput, emit func(Event)) error
 			if failed {
 				output = "Tool failed: " + output
 			}
-			messages = append(messages, map[string]string{"role": "tool", "tool_call_id": c.ID, "content": output})
+			messages = append(messages, providerMessage{Role: "tool", ToolID: c.ID, Content: output})
 		}
 		if len(images) > 0 {
 			if lastImages >= 0 {
-				messages[lastImages] = map[string]string{"role": "user", "content": "[Earlier tool images omitted in favor of the latest frames.]"}
+				messages[lastImages] = providerMessage{Role: "user", Content: "[Earlier tool images omitted in favor of the latest frames.]"}
 			}
 			msg, err := apiMessage("user", "Images returned by the preceding tools:", images)
 			if err != nil {

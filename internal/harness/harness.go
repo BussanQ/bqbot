@@ -370,6 +370,12 @@ func (h *Harness) note(t *turn, line string) {
 
 func (h *Harness) run(t *turn) {
 	in, revoke, err := h.prepare(t)
+	if err == nil && t.bot.Engine == "bqbot" {
+		in.Settings, err = h.Store.BuiltinProvider(in.Settings, true)
+		if t.bot.ModelProvider != in.Settings.ProviderID {
+			in.Model, in.Effort = "", ""
+		}
+	}
 	var closeExternal func()
 	if err == nil {
 		var externalErr error

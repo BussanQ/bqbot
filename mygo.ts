@@ -43,6 +43,7 @@ export interface Bot {
   name: string;
   engine: string;
   model?: string;
+  model_provider?: string;
   persona?: string;
   cursor?: string;
   handoffs?: Record<string, string>;
@@ -111,6 +112,17 @@ export interface Memory {
   created: string;
 }
 
+export interface ProviderChange {
+  action: string;
+  id?: string;
+  name?: string;
+  preset?: string;
+  protocol?: string;
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+}
+
 export interface RemoteAction {
   kind: string;
   origin: string;
@@ -169,6 +181,7 @@ export interface WebAction {
   memory: Memory;
   decision: ApprovalDecision;
   settings: Record<string, EngineSettings>;
+  provider?: ProviderChange;
   routing: DecisionSettings;
   attachments: Attachment[];
 }

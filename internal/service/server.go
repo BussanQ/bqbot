@@ -159,6 +159,7 @@ func (s *Server) handler() http.Handler {
 	s.computerRoutes(mux)
 	s.workspaceRoutes(mux)
 	s.modelRoutes(mux)
+	s.providerRoutes(mux)
 	mux.HandleFunc("GET /v1/bots", func(w http.ResponseWriter, r *http.Request) { v, e := s.h.Store.Bots(); result(w, v, e) })
 	mux.HandleFunc("PUT /v1/bots", s.saveBot)
 	mux.HandleFunc("PUT /v1/bots/{bot}/primary", s.withBot(func(w http.ResponseWriter, r *http.Request, b store.Bot) {
@@ -332,7 +333,7 @@ func (s *Server) saveBot(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	settings, err := s.h.Store.Settings()
+	settings, err := s.h.Store.EffectiveSettings()
 	if err == nil {
 		err = s.validateBot(b, settings)
 	}
@@ -353,7 +354,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, b store.Bot) {
 		fail(w, err)
 		return
 	}
-	settings, err := s.h.Store.Settings()
+	settings, err := s.h.Store.EffectiveSettings()
 	if err == nil {
 		err = s.validateBot(b, settings)
 	}
@@ -400,7 +401,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	result(w, struct{}{}, s.h.Store.SaveSettings(settings))
 }
 func (s *Server) engines(w http.ResponseWriter, r *http.Request) {
-	settings, err := s.h.Store.Settings()
+	settings, err := s.h.Store.EffectiveSettings()
 	if err != nil {
 		fail(w, err)
 		return
