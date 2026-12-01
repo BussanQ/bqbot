@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"bqbot/internal/driver"
 	"bqbot/internal/store"
@@ -10,11 +11,15 @@ import (
 
 const roomPass = "[[PASS]]"
 
-// One user message starts one round. Members who already read the message
-// may revisit it once if a peer subsequently publishes a reply.
+// In addition to ordinary readings, allow a short exchange of explicit peer
+// questions. All members share this budget for the originating user message.
+const maxPeerFollowups = 4
+
 type roomRound struct {
 	hasReply     bool
 	awaitingPeer []*turn
+	threads      map[string]store.Thread
+	followups    int
 }
 
 func (t *turn) acceptsRoomTarget(id string) bool {
@@ -27,6 +32,9 @@ func discussionHistory(t *turn, history []store.Message, in *driver.TurnInput) [
 		in.Text = "Read the shared conversation above, including the replies to this message. Decide whether you have anything to add in the language of the conversation."
 		if t.revisit {
 			in.Text = "You have already considered this message. Read the new replies. Follow up only if they call for a response from you."
+		}
+		if ref := t.reply.ReplyTo; ref != nil {
+			in.Text = "Your teammate " + ref.Author + " addressed you in the shared conversation: " + ref.Text + "\nAnswer their question using the original request and the work so far."
 		}
 		in.Attachments = nil // the triggering message keeps its attachments in history
 	}
@@ -81,7 +89,9 @@ func (h *Harness) advanceDiscussionLocked(t *turn) {
 		r.awaitingPeer = append(r.awaitingPeer, t)
 	}
 	q := h.roomTurns[t.roomID]
-	if len(readers) == 0 || q[len(q)-1].round != r {
+	text := strings.TrimSpace(t.reply.Text)
+	direct := strings.HasPrefix(text, "@") || strings.HasPrefix(text, "＠")
+	if (len(readers) == 0 && !direct) || q[len(q)-1].round != r {
 		// A newer round will read the updated transcript.
 		return
 	}
@@ -90,16 +100,51 @@ func (h *Harness) advanceDiscussionLocked(t *turn) {
 		h.publishLocked(t, Update{BotID: t.bot.ID, Err: err})
 		return
 	}
-	for _, prior := range readers {
-		if !member(room, prior.bot.ID) || h.deleting[prior.bot.ID] {
-			continue
-		}
-		next := newTurn(context.Background(), prior.bot, t.user, nil)
-		next.roomID, next.thread, next.round = t.roomID, prior.thread, r
+	enqueue := func(bot store.Bot, ref *store.MessageReference) {
+		next := newTurn(context.Background(), bot, t.user, nil)
+		next.roomID, next.thread, next.round = t.roomID, r.threads[bot.ID], r
 		next.roomUserRecorded, next.revisit = true, true
-		next.mentionedMembers = prior.mentionedMembers
+		next.mentionedMembers = t.mentionedMembers
+		next.reply.ReplyTo = ref
 		if err := h.enqueueLocked(next); err != nil {
 			h.publishLocked(next, Update{BotID: next.bot.ID, Err: err})
+		}
+	}
+	for _, prior := range readers {
+		if member(room, prior.bot.ID) && !h.deleting[prior.bot.ID] {
+			enqueue(prior.bot, nil)
+		}
+	}
+	if !direct {
+		return
+	}
+	bots, err := h.Store.Bots()
+	if err != nil {
+		h.publishLocked(t, Update{BotID: t.bot.ID, Err: err})
+		return
+	}
+	ids, err := parseRoomMentions(room, bots, text, true)
+	if err != nil || len(ids) != 1 {
+		return
+	}
+	id := ids[0]
+	if _, eligible := r.threads[id]; !eligible || id == t.bot.ID || h.deleting[id] {
+		return
+	}
+	ref := h.reference(t.reply, t.thread.ID)
+	for _, scheduled := range h.roomTurns[t.roomID] {
+		if scheduled.round == r && scheduled.bot.ID == id {
+			scheduled.reply.ReplyTo = ref
+			return
+		}
+	}
+	if r.followups < maxPeerFollowups {
+		for _, bot := range bots {
+			if bot.ID == id {
+				r.followups++
+				enqueue(bot, ref)
+				break
+			}
 		}
 	}
 }

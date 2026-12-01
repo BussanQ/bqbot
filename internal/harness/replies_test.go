@@ -148,6 +148,20 @@ func TestRoomMentionAddressing(t *testing.T) {
 			t.Errorf("%q = %v, %v", tc.text, ids, err)
 		}
 	}
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{"＠审阅 请核对 @Bo 的回答", []string{"c"}},
+		{"@Bo Li 需要补充吗？", []string{"b"}},
+		{"@everyone 看看", nil},
+		{"@ 是符号，例如 @Bo", nil},
+	} {
+		ids, err := parseRoomMentions(room, bots, tc.text, true)
+		if err != nil || !slices.Equal(ids, tc.want) {
+			t.Errorf("peer reply %q = %v, %v", tc.text, ids, err)
+		}
+	}
 	bots[2].Name = "BO"
 	if _, err := roomMentions(room, bots, "@Bo 帮忙"); !errors.Is(err, ErrRoomAddress) {
 		t.Fatalf("ambiguous mention: %v", err)

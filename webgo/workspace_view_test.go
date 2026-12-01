@@ -351,15 +351,18 @@ func TestPhase3RoomSnapshotAndConcurrentCompletion(t *testing.T) {
 	second := store.Message{ID: "second-live", Role: "assistant", BotID: bo.ID, Text: "Second answer"}
 	messages := []store.Message{user, first, second}
 	a.fold(harness.Update{RoomID: room.ID, Sync: true, Sequence: 20, Messages: messages, Busy: true})
-	a.fold(harness.Update{RoomID: room.ID, BotID: ada.ID, ThreadID: "speaker-a", Sync: true, Sequence: 20, Messages: messages, Reply: &first, Busy: true})
-	a.fold(harness.Update{RoomID: room.ID, BotID: bo.ID, ThreadID: "speaker-b", Sync: true, Sequence: 20, Messages: messages, Reply: &second, Busy: true})
+	a.fold(harness.Update{RoomID: room.ID, BotID: ada.ID, ThreadID: "speaker-a", Sync: true, Sequence: 20, Messages: messages, Reply: &first, Busy: true, ActiveMember: true})
+	a.fold(harness.Update{RoomID: room.ID, BotID: bo.ID, ThreadID: "speaker-b", Sync: true, Sequence: 20, Messages: messages, Reply: &second, Busy: true, ActiveMember: true})
 	rt := a.roomConversation(room.ID)
 	if len(rt.msgs) != 1 || len(rt.lives) != 2 || !rt.busy {
 		t.Fatalf("snapshot duplicated live messages: committed=%d live=%d busy=%v", len(rt.msgs), len(rt.lives), rt.busy)
 	}
 	a.fold(harness.Update{RoomID: room.ID, BotID: ada.ID, ThreadID: "speaker-a", Sequence: 21, Reply: &first, Done: true, Busy: true})
+	if len(rt.active) != 1 || !rt.active[bo.ID] || !rt.busy {
+		t.Fatalf("active members after Ada finished: %+v", rt.active)
+	}
 	a.fold(harness.Update{RoomID: room.ID, BotID: bo.ID, ThreadID: "speaker-b", Sequence: 22, Reply: &second, Done: true, Busy: false})
-	if rt.busy || len(rt.lives) != 0 || len(rt.msgs) != 3 {
+	if rt.busy || len(rt.active) != 0 || len(rt.lives) != 0 || len(rt.msgs) != 3 {
 		t.Fatalf("completed channel stayed busy or lost replies: %+v", rt)
 	}
 	a.selectRoom(room.ID)

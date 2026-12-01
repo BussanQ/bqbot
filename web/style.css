@@ -2126,3 +2126,17 @@ input[type=checkbox] { accent-color: var(--accent); }
 .tool-list > .tool-item + .tool-item, #memory-list .memory-item + .memory-item,
 #search-results .search-result + .search-result { border-top: 1px solid var(--line); }
 #search-results .search-result:hover { background: var(--accent-soft); }
+
+.room-people {
+  display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px;
+  color: var(--muted); border-radius: 7px; white-space: nowrap; font-size: 13px;
+}
+.room-people svg { width: 16px; height: 16px; }
+.room-people:hover, .room-roster button:hover { color: var(--accent); background: var(--accent-soft); }
+.room-roster { list-style: none; padding: 0; margin: 0 0 18px; }
+.room-roster li + li { border-top: 1px solid var(--line); }
+.room-roster button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 4px; text-align: left; border-radius: 7px; }
+.room-roster strong, .room-roster small { display: block; overflow-wrap: anywhere; }
+.room-roster strong { font-weight: 550; }
+.room-roster small { color: var(--muted); font-size: 11px; }
+.mention-action { flex: none; margin-left: auto; padding: 0 3px; color: var(--accent); }

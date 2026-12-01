@@ -34,6 +34,7 @@ type Update struct {
 	Reply            *store.Message           `json:"reply,omitempty"`
 	User             *store.Message           `json:"user,omitempty"`
 	Busy             bool                     `json:"busy"`
+	ActiveMember     bool                     `json:"active_member,omitempty"` // BotID is currently running in this room
 	Answering        string                   `json:"answering,omitempty"`
 	Done             bool                     `json:"done"`
 	Error            string                   `json:"error,omitempty"`
@@ -535,6 +536,7 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 		return in, nil, err
 	}
 	in = driver.TurnInput{Text: messageText(t.user), Model: b.Model, Effort: b.Effort, Cursor: t.cursor(), Dir: dir, Settings: settings[b.Engine], ApprovalMode: b.ApprovalMode, Attachments: append([]driver.Attachment(nil), t.user.Attachments...), Steer: t.steer}
+	in.CanAskUser = t.user.From == "" && !t.revisit && (t.roomID == "" || len(t.mentionedMembers) == 1)
 	if t.roomID != "" {
 		in.Cursor = ""
 	}
@@ -550,26 +552,7 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 	if t.round != nil {
 		history = discussionHistory(t, history, &in)
 	}
-	for _, m := range history {
-		if m.ID == t.user.ID && !in.RoomReview {
-			continue
-		}
-		text := messageText(m)
-		if t.roomID != "" && m.From != "" {
-			sender := m.From
-			if m.ToBotID != "" {
-				sender += " (to @" + m.ToBotID + ")"
-			}
-			text = sender + ": " + text
-		}
-		if m.Role == "user" || m.Role == "assistant" {
-			role := m.Role
-			if t.roomID != "" && role == "assistant" && m.BotID != "" && m.BotID != b.ID {
-				role = "user" // an attributed peer message, not this model's previous answer
-			}
-			in.History = append(in.History, driver.HistoryMessage{Role: role, Text: text, Attachments: append([]driver.Attachment(nil), m.Attachments...)})
-		}
-	}
+	in.History = append(in.History, modelHistory(history, t, in.RoomReview)...)
 	if t.asker != "" && !t.wake {
 		audience := "Your answer goes back to " + t.askerName + ", not to the person."
 		if t.roomID != "" {
@@ -619,6 +602,9 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 		}
 		if t.round != nil {
 			in.System += "\nThis conversation is shared with the room. Decide for yourself whether to respond as " + b.Name + ". Reply when addressed or when you have a useful contribution. Consider what others already said. When you have nothing to add, use no tools and output exactly " + roomPass + "."
+			if len(t.mentionedMembers) != 1 {
+				in.System += "\nWhen you need a specific teammate to check a result or answer a question, begin your reply with @ and their name or @{id}. When the problem is resolved, give the group the conclusion."
+			}
 		}
 		if len(t.mentionedMembers) > 0 {
 			in.System += "\nThe user addressed you. Answer your part in this room, taking previous replies into account. Only the addressed members may participate."

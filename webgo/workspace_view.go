@@ -537,7 +537,11 @@ func (a *app) foldRoom(u harness.Update) {
 	if u.ResolvedApproval != "" {
 		delete(t.approvals, approvalKey(u.BotID, u.ResolvedApproval))
 	}
-	t.active[source] = u.Busy
+	if u.ActiveMember && u.BotID != "" {
+		t.active[u.BotID] = true
+	} else {
+		delete(t.active, u.BotID)
+	}
 	if u.Done {
 		delete(t.lives, source)
 		for id, card := range t.approvals {

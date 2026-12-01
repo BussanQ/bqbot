@@ -1,6 +1,6 @@
 import { bindWorkspaceFiles, workspaceFilesMarkup } from "./workspace-files.js";
 import { bindDesktopInput, desktopPoint } from "./desktop-input.js";
-import { watchWorkspace, workspaceControls, workspaceCommand, showWorkspaceResult } from "./workspace.js";
+import { bindBrowserFields, watchWorkspace, workspaceControls, workspaceCommand, showWorkspaceResult } from "./workspace.js";
 import { escapeHTML as esc } from "./markdown.js";
 
 // The panel owns its preview or video lease; remote credentials stay in Go.
@@ -180,10 +180,7 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
         } else { startVideo(); }
       };
     }
-    const target = root.querySelector(".workspace-tools [name=target]");
-    if (target) target.onchange = () => {
-      root.querySelector("[name=selector]").replaceChildren(new Option("请先读取网页", ""));
-    };
+    if (workspace) bindBrowserFields(root);
     root.onclick = run(async (e) => {
       if (e.target.closest("[data-takeover]")) { startVideo(!requesting); return; }
       if (e.target.closest("[data-shot]")) {
@@ -197,6 +194,7 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
         const readOnly = ["browser_tabs", "browser_read", "gui_tree"].includes(command.kind);
         const result = readOnly ? await call("action", { bot_id: c.bot_id, action: command }) : await control(command);
         if (!alive()) return;
+        if ("target" in command && root.querySelector('[name="target"]').value !== command.target) return;
         showWorkspaceResult(root, command.kind, result.text);
       }
       if (e.target.closest("[data-capture]")) {

@@ -29,16 +29,17 @@ const maxImage = 8 << 20
 
 // Action is a deliberately small set of desktop interactions; no shell is exposed.
 type Action struct {
-	Kind      string `json:"kind"`
-	X         int    `json:"x,omitempty"`
-	Y         int    `json:"y,omitempty"`
-	Text      string `json:"text,omitempty"`
-	Key       string `json:"key,omitempty"`
-	Direction string `json:"direction,omitempty"`
-	URL       string `json:"url,omitempty"`
-	Target    string `json:"target,omitempty"`
-	Selector  string `json:"selector,omitempty"`
-	Ref       string `json:"ref,omitempty"`
+	Kind      string  `json:"kind"`
+	X         int     `json:"x,omitempty"`
+	Y         int     `json:"y,omitempty"`
+	Text      string  `json:"text,omitempty"`
+	Key       string  `json:"key,omitempty"`
+	Direction string  `json:"direction,omitempty"`
+	URL       string  `json:"url,omitempty"`
+	Target    string  `json:"target,omitempty"`
+	Selector  string  `json:"selector,omitempty"`
+	Option    *string `json:"option,omitempty"`
+	Ref       string  `json:"ref,omitempty"`
 }
 
 func (a Action) Validate() error {
@@ -52,12 +53,15 @@ func (a Action) Validate() error {
 		if err != nil || len(a.URL) > 4096 || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
 			return errors.New("browser navigation requires an HTTP(S) URL without credentials")
 		}
-	case "browser_click", "browser_fill":
+	case "browser_click", "browser_fill", "browser_select":
 		if a.Selector == "" {
 			return errors.New("a browser element selector is required")
 		}
 		if a.Kind == "browser_fill" && (len(a.Text) > 8192 || strings.ContainsRune(a.Text, 0)) {
 			return errors.New("invalid browser input text")
+		}
+		if a.Kind == "browser_select" && (a.Option == nil || len([]rune(*a.Option)) > 1024) {
+			return errors.New("choose an option value from browser_read")
 		}
 	case "gui_invoke":
 		if a.Ref == "" {
@@ -206,7 +210,7 @@ func boat(ctx context.Context, c store.ComputerConfig, token string, a Action) (
 		if a.Direction == "down" {
 			button = "5"
 		}
-		command += "xdotool click --repeat 3 " + button
+		command += "xdotool mousemove " + strconv.Itoa(a.X) + " " + strconv.Itoa(a.Y) + " click --repeat 3 " + button
 	}
 	b, e := request(ctx, c, token, "POST", prefix+"/commands", map[string]any{"command": command, "timeoutSeconds": 25}, 64<<10)
 	if e != nil {

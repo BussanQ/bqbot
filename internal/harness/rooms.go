@@ -191,7 +191,7 @@ func (h *Harness) SubmitRoom(id string, in ChatInput) (store.Message, error) {
 		return store.Message{}, errors.New("channel changed during routing; retry message")
 	}
 	user := store.Message{ID: store.NewID(), Role: "user", Text: text, ReplyTo: ref, Attachments: append([]driver.Attachment(nil), in.Attachments...), At: time.Now()}
-	round := &roomRound{}
+	round := &roomRound{threads: make(map[string]store.Thread, len(targets))}
 	var turns []*turn
 	for _, botID := range targets {
 		if !member(room, botID) || h.deleting[botID] {
@@ -210,6 +210,7 @@ func (h *Harness) SubmitRoom(id string, in ChatInput) (store.Message, error) {
 		t.roomID = id
 		t.roomUserRecorded = true
 		t.round = round
+		round.threads[botID] = thread
 		t.mentionedMembers = mentions
 		turns = append(turns, t)
 	}

@@ -259,11 +259,11 @@ function renderHeader() {
   if (!c) return;
   const engine = state.engines?.find((e) => e.name === b?.engine);
   const missingCLI = !r && engine?.available === false && hasTools(engine.name);
-  const source = r ? `${r.members.length} 位伙伴 · 自主回复` : agentName(b?.engine) || "";
+  const source = r ? "群聊 · 自主回复" : agentName(b?.engine) || "";
   const status = c.closed ? "只读会话" : waitingForUser(c) || (c.busy ? (r ? "讨论中" : "正在回复") :
     missingCLI ? "未检测到 CLI" : "");
   $("conversation-header").innerHTML =
-    `${r ? `<span class="avatar">${icon("hash")}</span>` : avatar(b || { name: "B" })}<div><h1>${esc(title)}</h1><p><span class="status-dot"></span>${esc([source, status].filter(Boolean).join(" · "))}</p></div><div class="header-actions">${missingCLI ? '<button class="secondary" data-repair-agent>配置 CLI</button>' : !r && b?.engine === "bqbot" ? '<button class="secondary" data-repair-agent>模型服务</button>' : ""}<button class="icon-button" data-menu aria-label="更多操作">${icon("dots")}</button></div>`;
+    `${r ? `<span class="avatar">${icon("hash")}</span>` : avatar(b || { name: "B" })}<div><h1>${esc(title)}</h1><p><span class="status-dot"></span>${esc([source, status].filter(Boolean).join(" · "))}</p></div><div class="header-actions">${r ? `<button class="room-people" type="button" data-room-members aria-controls="inspector" aria-label="查看 ${r.members.length} 位群成员">${icon("users")}<span>${r.members.length} 位成员</span></button>` : ""}${missingCLI ? '<button class="secondary" data-repair-agent>配置 CLI</button>' : !r && b?.engine === "bqbot" ? '<button class="secondary" data-repair-agent>模型服务</button>' : ""}<button class="icon-button" data-menu aria-label="更多操作">${icon("dots")}</button></div>`;
 }
 function renderWelcome() {
   const c = state.conversation,
@@ -383,7 +383,8 @@ function renderMessages(changed) {
   }
   $("typing").hidden = !c?.busy;
   if (c?.busy) {
-    const text = waitingForUser(c) || (c.answering
+    const names = (c.active_members || []).map(id => botByID(id)?.name).filter(Boolean);
+    const text = waitingForUser(c) || (names.length ? names.join("、") + " 正在处理…" : c.answering
       ? `正在回答 ${c.answering}…` : currentRoom() ? "伙伴们正在阅读群聊…" : `${currentBot()?.name || "Agent"} 正在回复…`);
     if ($("turn-status").textContent !== text) $("turn-status").textContent = text;
   }
@@ -456,6 +457,17 @@ function renderApprovals() {
       <div class="approval-actions"><button class="secondary" data-decision="deny">拒绝</button><button class="primary" data-decision="${question ? "answer" : "allow"}">${question ? "提交回答" : "允许本次"}</button></div></section>`;
   }).join("");
 }
+function roomMembersHTML(room, conversation) {
+  const members = room.members.map(botByID).filter(Boolean);
+  return `<div class="section-label">群成员</div><ul class="room-roster">${members.map((b) => {
+    const status = conversation.active_members?.includes(b.id) ? "处理中" : "";
+    const description = [b.id === room.lead_id ? "负责人" : agentName(b.engine), status].filter(Boolean).join(" · ");
+    return `<li><button type="button" data-address-member="${esc(b.id)}" aria-label="在输入框提及 ${esc(b.name)}" ${conversation.closed ? "disabled" : ""}>
+      ${avatar(b)}<span><strong>${esc(b.name)}</strong><small>${esc(description)}</small></span><span class="mention-action" aria-hidden="true">@</span>
+    </button></li>`;
+  }).join("")}</ul>`;
+}
+
 function renderInspector() {
   const b = currentBot(),
     r = currentRoom(),
@@ -472,7 +484,7 @@ function renderInspector() {
       .catch(() => workDirs.delete(b.id));
   }
   $("inspector").innerHTML =
-    `<div class="section-label"><span>${r ? "空间详情" : "关于这位伙伴"}</span><button class="close-button" data-hide-details aria-label="关闭详情" title="关闭详情">${icon("close")}</button></div>${r ? `<span class="avatar large">${icon("hash")}</span>` : avatar(b, true)}<h3>${esc(r?.name || b?.name)}</h3><p>${esc(r?.instructions || b?.persona || "")}</p><div class="section-label">${r ? "协作配置" : "运行配置"}</div><div class="detail-row"><span>${r ? "负责人" : "引擎"}</span><strong>${esc(r ? botByID(r.lead_id)?.name : agentName(b?.engine))}</strong></div><div class="detail-row"><span>${r ? "参与伙伴" : "模型"}</span><strong>${esc(r ? r.members.map((id) => botByID(id)?.name || id).join("、") : b?.model || "默认模型")}</strong></div><div class="detail-row"><span>消息</span><strong>${c.messages?.length || 0} 条</strong></div>${!r ? `${hasTools(b?.engine) ? `<div class="detail-row"><span>工具权限</span><strong>${{ ask: "逐次询问", "auto-edit": "自动编辑", "full-auto": "完全自动" }[b?.approval_mode || "ask"] || "逐次询问"}</strong></div>` : ""}${workDirs.get(b?.id) ? `<div class="detail-row"><span>工作目录</span><strong>${esc(workDirs.get(b.id))}</strong></div>` : ""}` : ""}<hr><button class="detail-action" data-edit>${icon("settings")}编辑${r ? "空间" : "伙伴"}</button><button class="detail-action" data-memories>${icon("memory")}对话记忆</button>${!r ? `<button class="detail-action" data-folder>${icon("folder")}打开工作目录</button><button class="detail-action" data-new-thread>${icon("compose")}新建对话</button>` : ""}`;
+    `<div class="section-label"><span>${r ? "空间详情" : "关于这位伙伴"}</span><button class="close-button" data-hide-details aria-label="关闭详情" title="关闭详情">${icon("close")}</button></div>${r ? `<span class="avatar large">${icon("hash")}</span>` : avatar(b, true)}<h3>${esc(r?.name || b?.name)}</h3><p>${esc(r?.instructions || b?.persona || "")}</p>${r ? roomMembersHTML(r, c) : `<div class="section-label">运行配置</div><div class="detail-row"><span>引擎</span><strong>${esc(agentName(b?.engine))}</strong></div><div class="detail-row"><span>模型</span><strong>${esc(b?.model || "默认模型")}</strong></div>`}<div class="detail-row"><span>消息</span><strong>${c.messages?.length || 0} 条</strong></div>${!r ? `${hasTools(b?.engine) ? `<div class="detail-row"><span>工具权限</span><strong>${{ ask: "逐次询问", "auto-edit": "自动编辑", "full-auto": "完全自动" }[b?.approval_mode || "ask"] || "逐次询问"}</strong></div>` : ""}${workDirs.get(b?.id) ? `<div class="detail-row"><span>工作目录</span><strong>${esc(workDirs.get(b.id))}</strong></div>` : ""}` : ""}<hr><button class="detail-action" data-edit>${icon("settings")}编辑${r ? "空间" : "伙伴"}</button><button class="detail-action" data-memories>${icon("memory")}对话记忆</button>${!r ? `<button class="detail-action" data-folder>${icon("folder")}打开工作目录</button><button class="detail-action" data-new-thread>${icon("compose")}新建对话</button>` : ""}`;
 }
 
 function field(label, name, value = "", options = {}) {
@@ -1118,6 +1130,11 @@ $("welcome").onclick = (e) => {
 };
 $("conversation-header").onclick = run(async (e) => {
   if (e.target.closest("[data-menu]")) openMenu();
+  if (e.target.closest("[data-room-members]")) {
+    detailsOpen = true;
+    renderInspector();
+    $("inspector").querySelector("[data-address-member]")?.focus();
+  }
   if (e.target.closest("[data-repair-agent]")) await openSettings(currentBot().engine);
 });
 $("status").onclick = run(async (e) => {
@@ -1125,6 +1142,15 @@ $("status").onclick = run(async (e) => {
     await mutate({ kind: "dismiss-status" });
 });
 $("inspector").onclick = run(async (e) => {
+  const member = e.target.closest("[data-address-member]");
+  if (member && currentRoom()) {
+    if (matchMedia("(max-width: 850px)").matches) {
+      detailsOpen = false;
+      renderInspector();
+    }
+    mentions.address(member.dataset.addressMember);
+    return;
+  }
   if (e.target.closest("[data-hide-details]")) {
     detailsOpen = false;
     renderInspector();

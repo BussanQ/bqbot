@@ -60,8 +60,9 @@ func TestBuiltinMCPHelper(t *testing.T) {
 }
 
 func TestBuiltinToolConversation(t *testing.T) {
-	for _, scenario := range []string{"complete", "truncated", "unknown"} {
+	for _, scenario := range []string{"complete", "truncated", "unknown", "clarified", "declined"} {
 		t.Run(scenario, func(t *testing.T) {
+			question := scenario == "clarified" || scenario == "declined"
 			dir := t.TempDir()
 			log := filepath.Join(dir, "calls")
 			t.Setenv("BQBOT_TEST_TOOL_CALL", log)
@@ -78,11 +79,16 @@ func TestBuiltinToolConversation(t *testing.T) {
 						Role    string
 						Content string
 					}
-					Tools []any
+					Tools []struct{ Function struct{ Name string } }
 				}
-				if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Tools) != 1 || len(body.Messages) < 2 {
+				if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Messages) < 2 {
 					t.Error("missing model tools/history")
 					w.WriteHeader(400)
+					return
+				}
+				if (question && (len(body.Tools) != 2 || body.Tools[1].Function.Name != askUser)) || (!question && len(body.Tools) != 1) {
+					t.Errorf("unexpected tools: %v", body.Tools)
+					http.Error(w, "unexpected tools", http.StatusBadRequest)
 					return
 				}
 				if !strings.Contains(body.Messages[0].Content, "Use workspace instructions") {
@@ -91,8 +97,16 @@ func TestBuiltinToolConversation(t *testing.T) {
 				last := body.Messages[len(body.Messages)-1]
 				w.Header().Set("Content-Type", "text/event-stream")
 				if last.Role == "tool" {
-					if last.Content != "from MCP" {
-						t.Error("result was not returned to the model")
+					if question {
+						expected := "User answer: 西南"
+						if scenario == "declined" {
+							expected = "declined to answer"
+						}
+						if !strings.Contains(last.Content, expected) || !strings.Contains(body.Messages[len(body.Messages)-2].Content, "deferred") {
+							t.Errorf("missing clarification or deferral: %+v", body.Messages)
+						}
+					} else if last.Content != "from MCP" {
+						t.Error("MCP result was not returned to the model")
 					}
 					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n")
 					return
@@ -103,6 +117,9 @@ func TestBuiltinToolConversation(t *testing.T) {
 				}
 				send([]any{map[string]any{"index": 0, "type": "function", "id": "one", "function": map[string]string{"name": "read", "arguments": `{"name":`}}}, nil)
 				deltas := []any{map[string]any{"index": 0, "function": map[string]string{"arguments": `"file"}`}}}
+				if question {
+					deltas = append(deltas, map[string]any{"index": 1, "id": "q", "type": "function", "function": map[string]string{"name": askUser, "arguments": `{"question":"选择哪个地区？","options":["华东","西南"]}`}})
+				}
 				if scenario == "unknown" {
 					deltas = append(deltas, map[string]any{"index": 1, "id": "two", "type": "function", "function": map[string]string{"name": "unlisted", "arguments": "{}"}})
 				}
@@ -119,11 +136,25 @@ func TestBuiltinToolConversation(t *testing.T) {
 				t.Fatal(err)
 			}
 			in := TurnInput{Text: "read", Dir: dir, Settings: EngineSettings{BaseURL: model.URL}, MCP: &MCPServer{Command: exe, Args: []string{"-test.run=^TestBuiltinMCPHelper$"}}}
+			in.CanAskUser = question
+			in.Approve = func(_ context.Context, req ApprovalRequest) (ApprovalDecision, error) {
+				if !question || req.Kind != "question" || req.Question != "选择哪个地区？" || strings.Join(req.Options, ",") != "华东,西南" {
+					t.Fatalf("unexpected clarification: %+v", req)
+				}
+				if scenario == "declined" {
+					return ApprovalDecision{Outcome: "deny"}, nil
+				}
+				return ApprovalDecision{Outcome: "answer", Answer: "西南"}, nil
+			}
 			var events []Event
 			err = (&Builtin{}).Run(context.Background(), in, func(e Event) { events = append(events, e) })
 			_, sideEffect := os.Stat(log)
 			if scenario == "complete" {
 				if err != nil || sideEffect != nil || text(events) != "done" {
+					t.Fatal(err, sideEffect, events)
+				}
+			} else if question {
+				if err != nil || !os.IsNotExist(sideEffect) || text(events) != "done" {
 					t.Fatal(err, sideEffect, events)
 				}
 			} else if err == nil || !os.IsNotExist(sideEffect) {

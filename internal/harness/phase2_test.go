@@ -773,3 +773,28 @@ func TestEventDurableWhenObservedAndMidTurnFailure(t *testing.T) {
 		t.Fatal("mid-turn persistence failure hidden")
 	}
 }
+
+func TestFollowupHasToolEvidence(t *testing.T) {
+	inputs := make(chan driver.TurnInput, 2)
+	h := testHarness(t, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
+		inputs <- in
+		if in.Text == "inspect" {
+			emit(driver.Event{Kind: driver.EvTool, ToolID: "reader", Text: "read table"})
+			emit(driver.Event{Kind: driver.EvToolResult, ToolID: "reader", Status: driver.ToolCompleted, Output: "inventory\nreserved: 3"})
+		}
+		emit(driver.Event{Kind: driver.EvText, Text: "已检查"})
+		return nil
+	}})
+	b := savedBot(t, h)
+	for _, msg := range []string{"inspect", "what was reserved?"} {
+		if _, err := h.Send(b, msg); err != nil {
+			t.Fatal(err)
+		}
+		waitJobs(t, h)
+	}
+	<-inputs
+	in := <-inputs
+	if len(in.History) != 2 || !strings.Contains(in.History[1].Text, "reserved: 3") || !strings.Contains(in.History[1].Text, "read table") {
+		t.Fatalf("follow-up history: %+v", in.History)
+	}
+}

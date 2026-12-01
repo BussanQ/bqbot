@@ -93,6 +93,7 @@ func (h *Harness) snapshotWorkLocked(u *Update, match func(*turn) bool) {
 		}
 		u.ThreadID = t.thread.ID
 		u.Busy = true
+		u.ActiveMember = t.roomID != ""
 		u.Answering = t.askerName
 		u.Reply = t.visibleReply()
 		if !t.recorded && !t.roomUserRecorded {

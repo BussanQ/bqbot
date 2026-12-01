@@ -62,6 +62,10 @@ func TestComputerBoatScreenshotAndInput(t *testing.T) {
 	if !strings.Contains(commands[2], `-- ''"'"' $(touch /tmp/unsafe)'`) {
 		t.Fatal("shell text was not quoted", commands[2])
 	}
+	_, e = Execute(context.Background(), c, Action{Kind: "scroll", X: 12, Y: 37, Direction: "down"})
+	if e != nil || !strings.HasSuffix(commands[len(commands)-1], "mousemove 12 37 click --repeat 3 5") {
+		t.Fatalf("scroll at requested coordinates: %v, %v", commands, e)
+	}
 }
 func TestComputerCuaConsentAndImage(t *testing.T) {
 	frame := base64.StdEncoding.EncodeToString(pngFixture(t))

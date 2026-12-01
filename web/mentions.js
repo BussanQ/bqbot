@@ -65,10 +65,11 @@ export function createMentionPicker(draft, list, getMembers, avatar) {
     highlight([...list.children].find((row) => row.dataset.member === activeID) || list.firstElementChild);
   }
 
-  function choose(id) {
+  function choose(id, atCaret = false) {
     const members = getMembers();
     const bot = members.find((b) => b.id === id);
-    const range = mentionAt(draft.value, draft.selectionStart, draft.selectionEnd);
+    const range = mentionAt(draft.value, draft.selectionStart, draft.selectionEnd) ||
+      (atCaret && { start: draft.selectionStart, end: draft.selectionEnd });
     const all = id === "*" && members.length > 0;
     if ((!bot && !all) || !range || draft.disabled) return close();
     const preceding = draft.value[range.start - 1];
@@ -95,6 +96,7 @@ export function createMentionPicker(draft, list, getMembers, avatar) {
 
   return {
     close,
+    address: (id) => choose(id, true),
     refresh() { if (!list.hidden) update(); },
     handleKey(e) {
       if (composing || e.isComposing || e.keyCode === 229) return true;

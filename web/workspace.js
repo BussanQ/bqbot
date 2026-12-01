@@ -87,8 +87,10 @@ export function workspaceControls(field) {
     ${field("网页地址", "url", "", { placeholder: "https://…" })}<button type="button" class="secondary" data-ws="browser_open">打开网页</button>
     ${chooser("网页元素","selector","请先读取网页")}
     ${field("填写内容", "fill", "")}
+    <label class="form-field" data-ws-options hidden><span>可选项</span><select name="option"></select><small class="form-help" hidden>仅显示部分选项</small></label>
     <div class="tool-buttons"><button type="button" class="secondary" data-ws="browser_click">点击元素</button>
-    <button type="button" class="secondary" data-ws="browser_fill">填写元素</button></div>
+    <button type="button" class="secondary" data-ws="browser_fill">填写元素</button>
+    <button type="button" class="secondary" data-ws="browser_select" hidden>选择选项</button></div>
     ${chooser("桌面控件","ref","请先读取辅助功能树")}
     <div class="tool-buttons"><button type="button" class="secondary" data-ws="gui_tree">读取辅助功能树</button>
     <button type="button" class="secondary" data-ws="gui_invoke">激活控件</button></div>
@@ -100,12 +102,48 @@ export function workspaceCommand(kind, panel) {
   const action = { kind };
   if (kind.startsWith("browser_") && kind !== "browser_tabs") action.target = value("target");
   if (kind === "browser_open") action.url = value("url");
-  if (kind === "browser_click" || kind === "browser_fill") action.selector = value("selector");
+  if (["browser_click", "browser_fill", "browser_select"].includes(kind)) {
+    action.selector = value("selector");
+    if (!action.selector) throw new Error("请先读取网页并选择元素");
+  }
   if (kind === "browser_fill") action.text = value("fill");
+  if (kind === "browser_select") {
+    const choice = panel.querySelector('[name="option"]').selectedOptions[0];
+    if (!choice || choice.disabled) throw new Error("请先选择可用的选项");
+    action.option = choice.value;
+  }
   if (kind === "gui_invoke") action.ref = value("ref");
-  if ((kind === "browser_click" || kind === "browser_fill") && !action.selector) throw new Error("请先读取网页并选择元素");
   if (kind === "gui_invoke" && !action.ref) throw new Error("请先读取辅助功能树并选择控件");
   return action;
+}
+
+function syncBrowserOptions(panel) {
+  const item = panel.querySelector('[name="selector"]').selectedOptions[0]?.pageItem;
+  const field = panel.querySelector("[data-ws-options]");
+  const hasChoices = Array.isArray(item?.options);
+  field.hidden = !hasChoices;
+  const apply = panel.querySelector('[data-ws="browser_select"]');
+  apply.hidden = !hasChoices;
+  panel.querySelector('[name="fill"]').closest("label").hidden = hasChoices;
+  panel.querySelector('[data-ws="browser_fill"]').hidden = hasChoices;
+  const choices = field.querySelector("select");
+  choices.replaceChildren(...(item?.options || []).map((o) => {
+    const opt = new Option(o.label || o.value, o.value, o.selected, o.selected);
+    opt.disabled = o.disabled;
+    return opt;
+  }));
+  choices.disabled = apply.disabled = !!item?.disabled || !Array.from(choices.options).some(o => !o.disabled);
+  field.querySelector("small").hidden = !item?.moreOptions;
+}
+
+export function bindBrowserFields(panel) {
+  const elements = panel.querySelector('[name="selector"]');
+  elements.onchange = () => syncBrowserOptions(panel);
+  panel.querySelector('[name="target"]').onchange = () => {
+    elements.replaceChildren(new Option("请先读取网页", ""));
+    syncBrowserOptions(panel);
+    panel.querySelector("[data-ws-result]").hidden = true;
+  };
 }
 
 export function showWorkspaceResult(panel, kind, text) {
@@ -113,8 +151,15 @@ export function showWorkspaceResult(panel, kind, text) {
   const populate = (name, items, empty) => {
     const select = panel.querySelector(`[name="${name}"]`);
     const old = select.value;
-    select.replaceChildren(new Option(empty, ""), ...items.map(([label, value]) => new Option(label, value)));
-    if (items.some(([, value]) => value === old)) select.value = old;
+    select.replaceChildren(new Option(empty, ""), ...items.map(([label, value, item]) => {
+      const opt = new Option(label, value);
+      opt.pageItem = item;
+      opt.disabled = !!item?.disabled;
+      return opt;
+    }));
+    if (items.some(([, value, item]) => value === old && !item?.disabled)) select.value = old;
+    if (name === "selector") syncBrowserOptions(panel);
+    if (name === "target" && select.value !== old) select.onchange();
   };
   let description = text;
   if (kind === "browser_tabs") {
@@ -123,7 +168,7 @@ export function showWorkspaceResult(panel, kind, text) {
     description = `共 ${tabs.length} 个标签页`;
   } else if (kind === "browser_read") {
     const page = JSON.parse(text);
-    populate("selector", page.items.map((el) => [el.label || el.selector, el.selector]), "选择网页元素");
+    populate("selector", page.items.map((el) => [el.label || el.selector, el.selector, el]), "选择网页元素");
     description = [page.title, page.text].filter(Boolean).join("\n");
   } else if (kind === "gui_tree") {
     const tree = JSON.parse(text);
@@ -132,6 +177,9 @@ export function showWorkspaceResult(panel, kind, text) {
   } else if (kind === "browser_open") {
     populate("selector", [], "请先读取网页");
     description = "已发送导航请求";
+  } else if (kind === "browser_select") {
+    const result = JSON.parse(text);
+    description = result.verified ? `已选中「${result.selected}」` : "选择已发送，页面状态有变化，请重新读取网页";
   }
   output.textContent = description || "操作已完成";
   output.hidden = false;

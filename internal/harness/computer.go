@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 
 	"bqbot/internal/computer"
@@ -32,7 +33,7 @@ func (h *Harness) prepareComputer(t *turn, g *externalGroup) error {
 		tool := mcpgateway.Tool{Name: "computer", Description: "Use this bot's configured desktop. Each action requires the normal tool approval. screenshot captures the screen; click uses pixel coordinates; type inserts text; key accepts Return, Tab, Escape, BackSpace, arrows, Home, End, Page_Up, Page_Down, space; scroll accepts up/down and screenshot x/y coordinates.", InputSchema: json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["screenshot","click","type","key","scroll"]},"x":{"type":"integer","minimum":0,"maximum":32767},"y":{"type":"integer","minimum":0,"maximum":32767},"text":{"type":"string","maxLength":8192},"key":{"type":"string"},"direction":{"type":"string","enum":["up","down"]}},"required":["kind"],"additionalProperties":false}`)}
 		bindHost := h.Host.BindSession()
 		if config.Provider == "workspace" {
-			tool.Description = "Operate this bot's Workspace Bridge. Use browser_tabs, browser_open (HTTP URL), browser_read, browser_click or browser_fill with a CSS selector. Use gui_tree then gui_invoke with a current ref, or screenshot and pixel coordinates. Each call follows the bot's tool approval policy."
+			tool.Description = "Operate this bot's Workspace Bridge. Use browser_tabs, browser_open (HTTP URL), then browser_read for page text, selectors and options. Use browser_click, browser_fill or browser_select (exact option value). Check the resulting page before reporting success. For desktop controls use gui_tree then gui_invoke with a current ref, or screenshot and pixel coordinates. Each call follows the bot's tool approval policy."
 			tool.InputSchema = computer.WorkspaceSchema
 		}
 		g.tools["external_computer"] = externalTool{tool: tool, invoke: func(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
@@ -89,7 +90,10 @@ func (h *Harness) prepareComputer(t *turn, g *externalGroup) error {
 			if e != nil {
 				return nil, e
 			}
-			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "image", "mimeType": out.Image.MIME, "data": out.Image.Data}}})
+			return json.Marshal(map[string]any{"content": []map[string]string{
+				{"type": "text", "text": fmt.Sprintf("截图尺寸 %d × %d 像素，原点在左上角。", out.Width, out.Height)},
+				{"type": "image", "mimeType": out.Image.MIME, "data": out.Image.Data},
+			}})
 		}}
 	}
 	return nil

@@ -140,3 +140,22 @@ func TestCatalogConfiguredModels(t *testing.T) {
 		t.Fatal("catalog returned shared slices")
 	}
 }
+
+func TestAPIHistoryReplaysAssistantScreenshotsAsObservations(t *testing.T) {
+	frame := Attachment{MIME: "image/png", Data: "aGk=", Name: "computer-proof.png"}
+	messages, err := apiHistory(TurnInput{History: []HistoryMessage{{Role: "assistant", Text: "已查看", Attachments: []Attachment{frame}}}, Text: "继续"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(messages)
+	var wire []struct {
+		Role    string
+		Content json.RawMessage
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire) != 3 || wire[0].Role != "assistant" || string(wire[0].Content) != `"已查看"` || wire[1].Role != "user" || !strings.Contains(string(wire[1].Content), "image_url") || string(wire[2].Content) != `"继续"` {
+		t.Fatalf("history %s", data)
+	}
+}

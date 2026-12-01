@@ -18,6 +18,12 @@ var ErrRoomAddress = errors.New("无法确定群聊接收者")
 // Match the longest member name at each @, in the order the user wrote
 // them. Explicit @{id} tokens also work for members named "everyone".
 func roomMentions(room store.Room, bots []store.Bot, text string) ([]string, error) {
+	return parseRoomMentions(room, bots, text, false)
+}
+
+// A peer can ask one member a follow-up by opening a reply with their mention.
+// Names in the rest of the reply, including quoted names, are just text.
+func parseRoomMentions(room store.Room, bots []store.Bot, text string, firstOnly bool) ([]string, error) {
 	if !strings.ContainsAny(text, "@＠") {
 		return nil, nil
 	}
@@ -52,6 +58,9 @@ func roomMentions(room store.Room, bots []store.Bot, text string) ([]string, err
 			break
 		}
 		start := pos + offset
+		if firstOnly && start != 0 {
+			return nil, nil
+		}
 		pos = start + 1
 		if start > 0 && start != lastTokenEnd {
 			prev, _ := utf8.DecodeLastRuneInString(text[:start])
@@ -66,6 +75,9 @@ func roomMentions(room store.Room, bots []store.Bot, text string) ([]string, err
 				return nil, fmt.Errorf("%w：请从 @ 列表重新选择成员", ErrRoomAddress)
 			}
 			add([]string{id})
+			if firstOnly {
+				return recipients, nil
+			}
 			pos += len(id) + 2
 			lastTokenEnd = pos
 			continue
@@ -85,6 +97,12 @@ func roomMentions(room store.Room, bots []store.Bot, text string) ([]string, err
 				return nil, fmt.Errorf("%w：%s 有重名，请从 @ 列表选择", ErrRoomAddress, name)
 			}
 			add(ids)
+			if firstOnly {
+				if name == "everyone" || name == "所有人" {
+					return nil, nil
+				}
+				return recipients, nil
+			}
 			pos += len(name)
 			lastTokenEnd = pos
 			break

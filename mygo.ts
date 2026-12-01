@@ -14,6 +14,7 @@ export interface Action {
   url?: string;
   target?: string;
   selector?: string;
+  option?: string;
   ref?: string;
 }
 

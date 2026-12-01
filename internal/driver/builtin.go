@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"bqbot/internal/mcp"
 	"bqbot/internal/mcpgateway"
@@ -33,6 +35,42 @@ type apiToolCall struct {
 type apiToolRound struct {
 	Calls    []apiToolCall
 	Complete bool
+}
+
+const askUser = "ask_user"
+
+var questionSchema = json.RawMessage(`{"type":"object","required":["question"],"properties":{"question":{"type":"string","minLength":1,"maxLength":600},"options":{"type":"array","maxItems":4,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":100}}},"additionalProperties":false}`)
+
+// Ask through the same single-use desktop question card as CLI engines.
+func askPerson(ctx context.Context, approve ApproveFunc, input string) (json.RawMessage, error) {
+	var args struct {
+		Question string
+		Options  []string
+	}
+	dec := json.NewDecoder(strings.NewReader(input))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&args); err != nil {
+		return nil, errors.New("expected a question and optional answer choices")
+	}
+	args.Question = strings.TrimSpace(args.Question)
+	if args.Question == "" || utf8.RuneCountInString(args.Question) > 600 || len(args.Options) > 4 {
+		return nil, errors.New("provide one short question and at most four choices")
+	}
+	for i, option := range args.Options {
+		option = strings.TrimSpace(option)
+		if option == "" || utf8.RuneCountInString(option) > 100 || slices.Contains(args.Options[:i], option) {
+			return nil, errors.New("choices must be short, distinct and nonempty")
+		}
+		args.Options[i] = option
+	}
+	decision, err := approve(ctx, ApprovalRequest{Kind: "question", Tool: askUser, Question: args.Question, Options: args.Options})
+	if err != nil {
+		return nil, err
+	}
+	if decision.Outcome != "answer" {
+		return nil, errors.New("the user declined to answer; continue with the available information")
+	}
+	return json.Marshal("Question: " + args.Question + "\nUser answer: " + decision.Answer)
 }
 
 func (r *apiToolRound) add(raw json.RawMessage) error {
@@ -111,6 +149,10 @@ func (d *Builtin) Run(ctx context.Context, in TurnInput, emit func(Event)) error
 	var client *mcpgateway.Client
 	var tools []any
 	allowed := map[string]bool{}
+	addTool := func(name, description string, schema json.RawMessage) {
+		allowed[name] = true
+		tools = append(tools, map[string]any{"type": "function", "function": map[string]any{"name": name, "description": description, "parameters": schema}})
+	}
 	if in.MCP != nil {
 		client, err = mcpgateway.Open(ctx, mcpgateway.Config{Transport: "stdio", Command: in.MCP.Command, Args: in.MCP.Args})
 		if err != nil {
@@ -122,9 +164,13 @@ func (d *Builtin) Run(ctx context.Context, in TurnInput, emit func(Event)) error
 			return err
 		}
 		for _, tool := range catalog {
-			allowed[tool.Name] = true
-			tools = append(tools, map[string]any{"type": "function", "function": map[string]any{"name": tool.Name, "description": tool.Description, "parameters": tool.InputSchema}})
+			if tool.Name != askUser {
+				addTool(tool.Name, tool.Description, tool.InputSchema)
+			}
 		}
+	}
+	if in.CanAskUser && in.Approve != nil {
+		addTool(askUser, "Ask the person one question when their missing input materially affects the result. Supply short choices when helpful. Wait for their answer before calling other tools.", questionSchema)
 	}
 	lastImages := -1
 	for step := 0; step < 16; step++ {
@@ -144,12 +190,14 @@ func (d *Builtin) Run(ctx context.Context, in TurnInput, emit func(Event)) error
 		}
 		// Validate the entire batch before making any side effects.
 		seen := map[string]bool{}
+		asking := false
 		for _, c := range round.Calls {
 			var args map[string]json.RawMessage
 			if !round.Complete || c.ID == "" || seen[c.ID] || c.Type != "function" || !allowed[c.Function.Name] || json.Unmarshal([]byte(c.Function.Arguments), &args) != nil || args == nil {
 				return errors.New("模型返回了无效或未授权的工具调用")
 			}
 			seen[c.ID] = true
+			asking = asking || c.Function.Name == askUser
 		}
 		messages = append(messages, map[string]any{"role": "assistant", "content": text.String(), "tool_calls": round.Calls})
 		var images []Attachment
@@ -159,8 +207,20 @@ func (d *Builtin) Run(ctx context.Context, in TurnInput, emit func(Event)) error
 				return err
 			}
 			id, label := fmt.Sprintf("%d/%s", step, c.ID), mcp.ToolPrefix+c.Function.Name
+			if c.Function.Name == askUser {
+				label = "向你提问"
+			}
 			emit(Event{Kind: EvTool, ToolID: id, Text: label})
-			raw, callErr := client.Call(ctx, c.Function.Name, json.RawMessage(c.Function.Arguments))
+			var raw json.RawMessage
+			var callErr error
+			switch {
+			case c.Function.Name == askUser:
+				raw, callErr = askPerson(ctx, in.Approve, c.Function.Arguments)
+			case asking:
+				callErr = errors.New("action deferred pending clarification; reconsider it on the next turn")
+			default:
+				raw, callErr = client.Call(ctx, c.Function.Name, json.RawMessage(c.Function.Arguments))
+			}
 			output, failed := mcpToolContent(raw)
 			if ctx.Err() != nil {
 				return ctx.Err()

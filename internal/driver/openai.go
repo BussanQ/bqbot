@@ -63,7 +63,14 @@ func apiHistory(in TurnInput) ([]any, error) {
 		if h.Role != "user" && h.Role != "assistant" {
 			continue
 		}
-		msg, err := apiMessage(h.Role, h.Text, h.Attachments)
+		role, content := h.Role, h.Text
+		if role == "assistant" && len(h.Attachments) > 0 {
+			// Chat Completions accepts input images on user messages. Keep
+			// the assistant's words and the tool observation distinct.
+			messages = append(messages, map[string]string{"role": role, "content": content})
+			role, content = "user", "Images returned by tools during the preceding assistant reply:"
+		}
+		msg, err := apiMessage(role, content, h.Attachments)
 		if err != nil {
 			return nil, err
 		}

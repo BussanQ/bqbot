@@ -97,7 +97,7 @@ func (h *Harness) Snapshot() []Update {
 	sort.Strings(ids)
 	for _, id := range ids {
 		t := h.running[id]
-		u := Update{BotID: id, ThreadID: t.thread.ID, RoomID: t.roomID, Busy: true, Reply: t.visibleReply(), Queued: len(h.queues[id]), Answering: t.askerName}
+		u := Update{BotID: id, ThreadID: t.thread.ID, RoomID: t.roomID, ActiveMember: t.roomID != "", Busy: true, Reply: t.visibleReply(), Queued: len(h.queues[id]), Answering: t.askerName}
 		out = append(out, u)
 		keys := make([]string, 0, len(t.pending))
 		for key := range t.pending {
@@ -144,6 +144,9 @@ func (h *Harness) publishLocked(t *turn, u Update) error {
 		}
 	}
 	u.Answering = t.askerName
+	if active := h.running[t.bot.ID]; t.roomID != "" && active != nil {
+		u.ActiveMember = active.roomID == t.roomID
+	}
 	if u.Err != nil {
 		u.Error = u.Err.Error()
 	}

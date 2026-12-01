@@ -37,8 +37,8 @@ Xvnc 提供一台 1280×800 Linux 桌面。顶部的应用菜单可以启动程�
 - **实时画面**使用 WebRTC 的 VP8 视频。关闭面板会结束视频会话，禁用或更换该伙伴的电脑会撤销观看连接。媒体端口不可达时，面板会提示原因并切换为截图预览。
 - **接管电脑**：点画面上方的「接管电脑」，即可在实时桌面上移动鼠标、左右键点击、拖动、滚动和使用键盘组合键。点「释放接管」或按 **Shift + Esc** 返回观看；关闭面板或应用失去焦点也会释放接管。接管期间，其他查看者和 Agent 可读取桌面，但不能同时操作它。
 - **截图模式**：展开「截图与更多操作」，勾选允许单次操作后，可以点按截图、发送文字或按键。实时接管需要 WebRTC 连接。旧版远程 Bridge 请先重新运行 `./workspace/build.sh` 和上面的 Compose 构建命令。旧版本机托管工作区在下次打开时会下载 Xfce 桌面组件并重启原容器，保留工作区文件和浏览器配置。
-- **浏览器操作**可以选择标签页、打开网址、读取页面、选择网页元素、点击或填写。操作通过本机 Chromium 的 CDP 连接执行。**辅助功能**可以读取 AT-SPI 树，从列表中选择并激活桌面控件。找不到原控件时重新读取即可。
-- **Agent 操作**使用既有的 `external_computer` 工具。浏览器支持 `browser_tabs`、`browser_open`、`browser_read`、`browser_click`、`browser_fill`。GUI 支持 `gui_tree`、`gui_invoke`，以及截图、坐标、文字、按键和滚动。每次操作经过原有 MCP 审批，consult 模式没有电脑工具。可以在聊天中试用「打开这个网址，读取页面标题，再截一张图」。
+- **浏览器操作**通过工作区 Chromium 的 CDP 连接执行。点「读取网页」后可选择元素、点击或填写。对于单选下拉框，选择可用项并点「选择选项」，面板会回读页面确认结果。**辅助功能**可以读取 AT-SPI 树，从列表中选择并激活桌面控件。找不到原控件时重新读取即可。
+- **Agent 操作**使用既有的 `external_computer` 工具。浏览器支持 `browser_tabs`、`browser_open`、`browser_read`、`browser_click`、`browser_fill` 和 `browser_select`。选择下拉项时，传入 `browser_read` 返回的 `selector` 和选项的原始 `value`（参数名为 `option`）。GUI 支持 `gui_tree`、`gui_invoke`，以及截图、坐标、文字、按键和滚动。每次操作经过原有 MCP 审批，consult 模式没有电脑工具。
 
 ## 远程部署
 

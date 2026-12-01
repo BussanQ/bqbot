@@ -131,7 +131,7 @@ def connect_tab(target):
     if not page:
         raise ValueError("Unknown browser tab")
     url = page["webSocketDebuggerUrl"]
-    if urlsplit(url).hostname not in ("localhost","127.0.0.1") or urlsplit(url).port != 9222:
+    if urlsplit(url).hostname not in ("localhost","127.0.0.1") or urlsplit(url).port != urlsplit(CDP).port:
         raise ValueError("Invalid CDP endpoint")
     sock = websocket.create_connection(url, timeout=5, suppress_origin=True)
     try:
@@ -140,7 +140,7 @@ def connect_tab(target):
         sock.close()
 
 
-READ_PAGE = """() => {
+READ_PAGE = r"""() => {
   function selector(el) {
     if (el.id && document.querySelectorAll('#'+CSS.escape(el.id)).length === 1) return '#'+CSS.escape(el.id);
     const path = [];
@@ -151,11 +151,34 @@ READ_PAGE = """() => {
     }
     return path.join('>');
   }
-  const items = [...document.querySelectorAll('button,a[href],input,textarea,select,[role=button]')]
-    .filter(e => e.getClientRects().length).slice(0,60).map(e => ({
-      label: (e.getAttribute('aria-label') || e.innerText || e.placeholder || e.type || '').trim().slice(0,100),
-      selector: selector(e).slice(0,1024)
-    }));
+  function name(el) {
+    const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/);
+    const labelledBy = ids.map(id => document.getElementById(id)?.textContent || '').join(' ').trim();
+    const label = el.labels?.[0]?.cloneNode(true);
+    label?.querySelectorAll('select,input,textarea,button').forEach(control => control.remove());
+    return (labelledBy || el.getAttribute('aria-label') || label?.textContent ||
+      (el.tagName !== 'SELECT' && el.innerText) || el.placeholder || el.name || el.type || el.localName).trim().slice(0,100);
+  }
+  const items = [];
+  let optionBudget = 180;
+  for (const el of document.querySelectorAll('button,a[href],input,textarea,select,[role=button],[contenteditable=true]')) {
+    if (!el.getClientRects().length) continue;
+    const path = selector(el);
+    if (path.length > 1024) continue;
+    const item = {label:name(el), selector:path, kind:el.type || el.localName, disabled:el.matches(':disabled')};
+    if (el instanceof HTMLSelectElement && !el.multiple) {
+      item.options = [];
+      for (const o of el.options) {
+        if (item.options.length >= 60 || !optionBudget) break;
+        if (o.value.length > 1024) continue;
+        item.options.push({label:o.label.slice(0,120), value:o.value, selected:o.selected, disabled:o.matches(':disabled')});
+        optionBudget--;
+      }
+      item.moreOptions = item.options.length < el.options.length;
+    }
+    items.push(item);
+    if (items.length === 60) break;
+  }
   return {url:location.href,title:document.title,items,text:(document.body?.innerText || '').slice(0,6000)};
 }"""
 
@@ -177,6 +200,26 @@ def browser(action):
         if kind == "browser_read":
             return text(page.evaluate(READ_PAGE))
         selector = action["selector"]
+        if kind == "browser_select":
+            result = page.evaluate("""({selector, option}) => {
+                const el = document.querySelector(selector);
+                if (!(el instanceof HTMLSelectElement) || el.multiple || el.matches(':disabled') || !el.getClientRects().length)
+                    return {error:'Choose a visible, enabled single-select field from browser_read'};
+                const matches = [...el.options].filter(o => o.value === option);
+                if (matches.length !== 1 || matches[0].matches(':disabled'))
+                    return {error:'Option is missing, disabled or ambiguous; read the page again'};
+                const choice = matches[0];
+                if (!choice.selected) {
+                    el.value = option;
+                    el.dispatchEvent(new Event('input', {bubbles:true}));
+                    el.dispatchEvent(new Event('change', {bubbles:true}));
+                }
+                const current = document.querySelector(selector);
+                return {selected:choice.label.slice(0,120), verified:current instanceof HTMLSelectElement && current.value === option};
+            }""", {"selector": selector, "option": action["option"]})
+            if "error" in result:
+                raise ValueError(result["error"])
+            return text(result)
         if kind == "browser_fill":
             if not page.evaluate("""s => {
                 const el = document.querySelector(s);

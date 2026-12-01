@@ -3,7 +3,7 @@
   "additionalProperties": false,
   "required": ["kind"],
   "properties": {
-    "kind": { "type": "string", "enum": ["screenshot","click","scroll","key","type","browser_tabs","browser_open","browser_read","browser_click","browser_fill","gui_tree","gui_invoke"] },
+    "kind": { "type": "string", "enum": ["screenshot","click","scroll","key","type","browser_tabs","browser_open","browser_read","browser_click","browser_fill","browser_select","gui_tree","gui_invoke"] },
     "x": { "type": "integer", "minimum": 0, "maximum": 32767 },
     "y": { "type": "integer", "minimum": 0, "maximum": 32767 },
     "direction": { "enum": ["up","down"] },
@@ -12,6 +12,10 @@
     "url": { "type": "string", "maxLength": 4096, "description": "HTTP(S) URL for browser_open" },
     "target": { "type": "string", "maxLength": 128, "description": "Page ID from browser_tabs, defaults to the first page" },
     "selector": { "type": "string", "maxLength": 1024, "description": "CSS selector from browser_read" },
+    "option": { "type": "string", "maxLength": 1024, "description": "Exact option value from browser_read for browser_select" },
     "ref": { "type": "string", "maxLength": 256, "description": "Current accessible element reference returned by gui_tree" }
-  }
+  },
+  "allOf": [
+    { "if": { "properties": { "kind": { "const": "browser_select" } } }, "then": { "required": ["selector", "option"] } }
+  ]
 }

@@ -158,3 +158,43 @@ func TestRoomQueuedMessageIsolationAndStop(t *testing.T) {
 		}
 	}
 }
+
+func TestRoomPeerQuestionsReachPreviousSpeakers(t *testing.T) {
+	var speakers []string
+	answers := []string{"@Bo 有几件？", "@Ada 有三件，需要保留一件吗？", "@Bo 请核实可用量。", "@Ada 可用两件。", "结论是两件。"}
+	h := testHarness(t, &testDriver{run: func(_ context.Context, in driver.TurnInput, emit func(driver.Event)) error {
+		if len(speakers) >= len(answers) {
+			t.Errorf("unexpected follow-up from %s", in.Model)
+			return nil
+		}
+		emit(driver.Event{Kind: driver.EvText, Text: answers[len(speakers)]})
+		speakers = append(speakers, in.Model)
+		return nil
+	}})
+	for _, id := range []string{"ada", "bo", "cy"} {
+		if err := h.Store.SaveBot(store.Bot{ID: id, Name: id, Model: id, Engine: "test"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	room := store.Room{ID: "team", Name: "Team", Members: []string{"ada", "bo", "cy"}, LeadID: "ada"}
+	if err := h.SaveRoom(room); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.SendRoom(room.ID, "@ada @bo 核实库存", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitJobs(t, h)
+	if !slices.Equal(speakers, []string{"ada", "bo", "ada", "bo", "ada"}) {
+		t.Fatalf("speakers %v", speakers)
+	}
+	history, err := h.Store.RoomTranscript(room.ID)
+	if err != nil || len(history) != 1+len(answers) {
+		t.Fatalf("shared transcript: %v, %v", history, err)
+	}
+	for i := 2; i < len(history); i++ {
+		m := history[i]
+		if m.ReplyTo == nil || m.ReplyTo.ID != history[i-1].ID || m.ReplyTo.BotID != history[i-1].BotID {
+			t.Fatalf("lost peer question in reply %d: %+v", i, m)
+		}
+	}
+}

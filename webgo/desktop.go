@@ -72,16 +72,17 @@ type webApproval struct {
 }
 
 type webConversation struct {
-	ID        string          `json:"id"`
-	BotID     string          `json:"bot_id"`
-	RoomID    string          `json:"room_id"`
-	Messages  []store.Message `json:"messages"`
-	Pending   []store.Message `json:"pending"`
-	Approvals []webApproval   `json:"approvals"`
-	Busy      bool            `json:"busy"`
-	Queued    int             `json:"queued"`
-	Answering string          `json:"answering"`
-	Closed    bool            `json:"closed"`
+	ID            string          `json:"id"`
+	BotID         string          `json:"bot_id"`
+	RoomID        string          `json:"room_id"`
+	Messages      []store.Message `json:"messages"`
+	Pending       []store.Message `json:"pending"`
+	Approvals     []webApproval   `json:"approvals"`
+	Busy          bool            `json:"busy"`
+	Queued        int             `json:"queued"`
+	Answering     string          `json:"answering"`
+	ActiveMembers []string        `json:"active_members,omitempty"`
+	Closed        bool            `json:"closed"`
 }
 
 type webState struct {
@@ -111,6 +112,11 @@ func (d *Desktop) State() (json.RawMessage, error) {
 	}
 	if t != nil {
 		c := &webConversation{ID: t.id, BotID: t.botID, RoomID: t.roomID, Messages: append([]store.Message{}, t.msgs...), Pending: t.pendingMessages, Busy: t.busy, Queued: t.queued, Answering: t.answering}
+		for _, b := range a.bots {
+			if t.active[b.ID] {
+				c.ActiveMembers = append(c.ActiveMembers, b.ID)
+			}
+		}
 		merge := func(m *store.Message) {
 			if m == nil {
 				return
