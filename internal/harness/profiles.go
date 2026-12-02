@@ -82,6 +82,20 @@ func (h *Harness) CloneBot(id string) (store.Bot, error) {
 // UpdateModelOptions changes only composer settings, on the bot and engine the
 // person actually opened. An old picker cannot recreate a bot or revert a profile edit.
 func (h *Harness) UpdateModelOptions(id string, options store.Bot, validate func(store.Bot) error) error {
+	return h.UpdateProfile(id, func(b *store.Bot) error {
+		if b.Engine != options.Engine {
+			return errors.New("伙伴的 Agent 已切换，请重新打开模型列表")
+		}
+		if options.ModelProvider != "" && options.ModelProvider != b.ModelProvider {
+			return errors.New("模型连接已切换，请重新打开模型列表")
+		}
+		b.Model, b.Effort, b.ApprovalMode = options.Model, options.Effort, options.ApprovalMode
+		return validate(*b)
+	})
+}
+
+// UpdateProfile edits an existing partner under the same lock as deletion and notifies clients.
+func (h *Harness) UpdateProfile(id string, edit func(*store.Bot) error) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed || h.deleting[id] {
@@ -91,14 +105,7 @@ func (h *Harness) UpdateModelOptions(id string, options store.Bot, validate func
 	if err != nil {
 		return err
 	}
-	if b.Engine != options.Engine {
-		return errors.New("伙伴的 Agent 已切换，请重新打开模型列表")
-	}
-	if options.ModelProvider != "" && options.ModelProvider != b.ModelProvider {
-		return errors.New("模型连接已切换，请重新打开模型列表")
-	}
-	b.Model, b.Effort, b.ApprovalMode = options.Model, options.Effort, options.ApprovalMode
-	if err = validate(b); err != nil {
+	if err = edit(&b); err != nil {
 		return err
 	}
 	if err = h.Store.SaveProfile(b); err != nil {

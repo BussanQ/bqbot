@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -44,7 +45,9 @@ type Gateway struct {
 	code            [32]byte
 	expires         time.Time
 	attempts        int
-	sessions        map[[32]byte]time.Time
+	closed          bool
+	sessionDir      string
+	sessions        map[string]deviceGrant
 }
 type State struct {
 	Enabled         bool     `json:"enabled"`
@@ -56,6 +59,10 @@ type State struct {
 }
 
 func Listen(backend Backend, address, origin string) (*Gateway, error) {
+	return listenProxy(backend, address, origin, "")
+}
+
+func listenProxy(backend Backend, address, origin, sessionDir string) (*Gateway, error) {
 	if _, err := parseOrigin(origin); err != nil {
 		return nil, err
 	}
@@ -67,7 +74,7 @@ func Listen(backend Backend, address, origin string) (*Gateway, error) {
 	if err != nil {
 		return nil, err
 	}
-	return serveGateway(backend, origin, ln, nil, "", "system"), nil
+	return serveGateway(backend, origin, ln, nil, "", "system", sessionDir)
 }
 
 func parseOrigin(origin string) (*url.URL, error) {
@@ -78,8 +85,12 @@ func parseOrigin(origin string) (*url.URL, error) {
 	return u, nil
 }
 
-func serveGateway(backend Backend, origin string, ln net.Listener, config *tls.Config, certificatePath, pairTrust string) *Gateway {
-	g := &Gateway{backend: backend, origin: origin, address: ln.Addr().String(), certificatePath: certificatePath, pairTrust: pairTrust, sessions: map[[32]byte]time.Time{}}
+func serveGateway(backend Backend, origin string, ln net.Listener, config *tls.Config, certificatePath, pairTrust, sessionDir string) (*Gateway, error) {
+	g := &Gateway{backend: backend, origin: origin, address: ln.Addr().String(), certificatePath: certificatePath, pairTrust: pairTrust, sessionDir: sessionDir, sessions: map[string]deviceGrant{}}
+	if err := g.loadSessions(); err != nil {
+		ln.Close()
+		return nil, err
+	}
 	g.server = &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	if config != nil {
 		g.server.TLSConfig = config
@@ -87,24 +98,38 @@ func serveGateway(backend Backend, origin string, ln net.Listener, config *tls.C
 	} else {
 		go g.server.Serve(ln)
 	}
-	return g
+	return g, nil
 }
-func (g *Gateway) Close() error { g.Revoke(); return g.server.Close() }
-func (g *Gateway) Revoke() {
+func (g *Gateway) Close() error {
+	g.mu.Lock()
+	g.closed = true
+	g.expires = time.Time{}
+	g.mu.Unlock()
+	return g.server.Close()
+}
+func (g *Gateway) Revoke() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.sessions = map[[32]byte]time.Time{}
+	if err := RevokeStoredDevices(g.sessionDir); err != nil {
+		return err
+	}
+	clear(g.sessions)
 	g.expires = time.Time{}
+	return nil
 }
 func (g *Gateway) State() State {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for key, expires := range g.sessions {
-		if time.Now().After(expires) {
+	devices := 0
+	now := time.Now()
+	for key, grant := range g.sessions {
+		if grant.expired(now) {
 			delete(g.sessions, key)
+		} else if grant.Origin == g.origin && grant.Trust == g.pairTrust {
+			devices++
 		}
 	}
-	return State{Enabled: true, Origin: g.origin, Address: g.address, Devices: len(g.sessions), CertificatePath: g.certificatePath}
+	return State{Enabled: true, Origin: g.origin, Address: g.address, Devices: devices, CertificatePath: g.certificatePath}
 }
 
 // PairingOffer is transferred out of band from the desktop to the phone.
@@ -133,6 +158,9 @@ func (g *Gateway) PairCode() (string, error) {
 	code := new(big.Int).Add(n, big.NewInt(1000000000)).String()
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.closed {
+		return "", http.ErrServerClosed
+	}
 	g.code = sha256.Sum256([]byte(code))
 	g.expires = time.Now().Add(5 * time.Minute)
 	g.attempts = 0
@@ -206,7 +234,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var token string
-	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+	auth := r.Header.Get("Authorization")
+	bearer := strings.HasPrefix(auth, "Bearer ")
+	if bearer {
 		token = strings.TrimPrefix(auth, "Bearer ")
 	} else if cookie, err := r.Cookie("bqbot_device"); err == nil {
 		token = cookie.Value
@@ -215,14 +245,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, 401)
 		return
 	}
-	key := sha256.Sum256([]byte(token))
-	g.mu.Lock()
-	expires, ok := g.sessions[key]
-	if time.Now().After(expires) {
-		delete(g.sessions, key)
-		ok = false
+	key := deviceDigest(token)
+	ok, err := g.authorizeDevice(key, bearer)
+	if err != nil {
+		reject(w, 500)
+		return
 	}
-	g.mu.Unlock()
 	if !ok {
 		reject(w, 401)
 		return
@@ -234,7 +262,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "POST" && r.URL.Path == "/logout":
 		g.mu.Lock()
-		delete(g.sessions, key)
+		if g.closed {
+			g.mu.Unlock()
+			reject(w, 503)
+			return
+		}
+		next := maps.Clone(g.sessions)
+		delete(next, key)
+		if err := g.saveSessions(next); err != nil {
+			g.mu.Unlock()
+			reject(w, 500)
+			return
+		}
+		g.sessions = next
 		g.mu.Unlock()
 		http.SetCookie(w, &http.Cookie{Name: "bqbot_device", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 		respond(w, 200, struct{}{})
@@ -330,13 +370,31 @@ func (g *Gateway) pair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := hex.EncodeToString(secret[:])
-	g.sessions[sha256.Sum256([]byte(token))] = time.Now().Add(24 * time.Hour)
+	next := maps.Clone(g.sessions)
+	now := time.Now()
+	maps.DeleteFunc(next, func(_ string, d deviceGrant) bool { return d.expired(now) })
+	grant := deviceGrant{Origin: g.origin, Trust: g.pairTrust, Kind: "mobile"}
+	if !req.Native {
+		grant.Kind = "browser"
+		grant.Expires = now.Add(24 * time.Hour)
+	}
+	next[deviceDigest(token)] = grant
+	if err := g.saveSessions(next); err != nil {
+		reject(w, 500)
+		return
+	}
+	g.sessions = next
 	g.expires = time.Time{}
-	http.SetCookie(w, &http.Cookie{Name: "bqbot_device", Value: token, Path: "/", MaxAge: 86400, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 	if req.Native {
 		respond(w, 200, map[string]string{"device_token": token})
 		return
 	}
 
+	http.SetCookie(w, &http.Cookie{Name: "bqbot_device", Value: token, Path: "/", MaxAge: 86400, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 	respond(w, 200, struct{}{})
+}
+
+func deviceDigest(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }

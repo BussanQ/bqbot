@@ -37,7 +37,7 @@ func ListenOrigin(backend Backend, origin string, proxy bool, certDir string) (*
 	}
 	ip, err := netip.ParseAddr(u.Hostname())
 	if proxy || err != nil {
-		return Listen(backend, "127.0.0.1:8801", origin)
+		return listenProxy(backend, "127.0.0.1:8801", origin, certDir)
 	}
 	if !ip.IsPrivate() || ip.Zone() != "" || ip.Is4In6() {
 		return nil, errors.New("局域网直连需要本机的私有 IP 地址；使用反向代理时请选择代理模式")
@@ -69,5 +69,5 @@ func ListenOrigin(backend Backend, origin string, proxy bool, certDir string) (*
 	} else {
 		origin = "https://" + address
 	}
-	return serveGateway(backend, origin, ln, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{identity.cert}}, identity.publicPath, identity.pin), nil
+	return serveGateway(backend, origin, ln, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{identity.cert}}, identity.publicPath, identity.pin, certDir)
 }

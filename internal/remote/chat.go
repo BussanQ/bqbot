@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bqbot/internal/driver"
 	"bqbot/internal/harness"
 	"bqbot/internal/store"
 	"crypto/sha256"
@@ -10,9 +11,34 @@ import (
 	"slices"
 )
 
+// PartnerProfile contains the fields editable in the paired partner configuration form.
+type PartnerProfile struct {
+	Name         string `json:"name"`
+	Avatar       string `json:"avatar"`
+	Engine       string `json:"engine"`
+	Model        string `json:"model"`
+	Effort       string `json:"effort"`
+	ApprovalMode string `json:"approval_mode"`
+	Persona      string `json:"persona"`
+}
+
+type PartnerEngine struct {
+	Name      string         `json:"name"`
+	Available bool           `json:"available"`
+	Models    []driver.Model `json:"models"`
+}
+
+type PartnerConfig struct {
+	Profile  PartnerProfile  `json:"profile"`
+	Revision string          `json:"revision"`
+	Engines  []PartnerEngine `json:"engines"`
+}
+
 // chatBackend accepts the same conversation operations from paired web and mobile clients.
 type chatBackend interface {
 	Backend
+	PartnerConfig(string) (PartnerConfig, error)
+	SavePartnerConfig(string, string, PartnerProfile) error
 	Rooms() ([]store.Room, error)
 	SaveRoom(store.Room) error
 	Threads(string) ([]store.Thread, error)
@@ -142,6 +168,17 @@ func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/api/directory":
 		result, err = directory(b)
+	case r.URL.Path == "/api/partner-config" && r.Method == "GET":
+		result, err = b.PartnerConfig(r.URL.Query().Get("bot"))
+	case r.URL.Path == "/api/partner-config" && r.Method == "POST":
+		var in struct {
+			Revision string         `json:"revision"`
+			Profile  PartnerProfile `json:"profile"`
+		}
+		if !decodeLimit(w, r, &in, 7<<20) {
+			return
+		}
+		err = b.SavePartnerConfig(r.URL.Query().Get("bot"), in.Revision, in.Profile)
 	case r.URL.Path == "/api/providers" && (r.Method == "GET" || r.Method == "POST"):
 		if r.Method == "GET" {
 			result, err = b.Providers()

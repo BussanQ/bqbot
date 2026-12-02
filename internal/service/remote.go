@@ -1,20 +1,64 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"bqbot/internal/harness"
 	"bqbot/internal/remote"
+	"bqbot/internal/store"
 )
 
 type remoteBackend struct {
 	*Client
-	harness *harness.Harness
+	server *Server
 }
 
 func (b remoteBackend) ConversationSnapshot(id string, room bool) (harness.Update, error) {
-	return b.harness.ConversationSnapshot(id, room)
+	return b.server.h.ConversationSnapshot(id, room)
+}
+
+func partnerProfile(bot store.Bot) (remote.PartnerProfile, string) {
+	p := remote.PartnerProfile{Name: bot.Name, Avatar: bot.Avatar, Engine: bot.Engine, Model: bot.Model, Effort: bot.Effort, ApprovalMode: bot.ApprovalMode, Persona: bot.Persona}
+	// Include the provider binding so an old editor cannot change a newly selected connection.
+	data, _ := json.Marshal([]any{bot.ID, bot.Created, bot.ModelProvider, p})
+	return p, fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func (b remoteBackend) PartnerConfig(id string) (remote.PartnerConfig, error) {
+	var cfg remote.PartnerConfig
+	bot, err := b.server.h.Bot(id)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.Profile, cfg.Revision = partnerProfile(bot)
+	engines, err := b.Engines()
+	if err != nil {
+		return cfg, err
+	}
+	for _, e := range engines {
+		cfg.Engines = append(cfg.Engines, remote.PartnerEngine{Name: e.Name, Available: e.Available, Models: e.Models})
+	}
+	return cfg, nil
+}
+
+func (b remoteBackend) SavePartnerConfig(id, revision string, p remote.PartnerProfile) error {
+	return b.server.h.UpdateProfile(id, func(bot *store.Bot) error {
+		_, current := partnerProfile(*bot)
+		if revision != current {
+			return errors.New("伙伴配置已更新，请重新打开后再保存。")
+		}
+		bot.Name, bot.Avatar, bot.Persona = p.Name, p.Avatar, p.Persona
+		bot.Engine, bot.Model, bot.Effort, bot.ApprovalMode = p.Engine, p.Model, p.Effort, p.ApprovalMode
+		settings, err := b.server.h.Store.EffectiveSettings()
+		if err != nil {
+			return err
+		}
+		return b.server.validateBot(*bot, settings)
+	})
 }
 
 func (s *Server) remoteRoutes(mux *http.ServeMux) {
@@ -50,7 +94,7 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 			fail(w, invalid("disable the current gateway first"))
 			return
 		}
-		g, err := remote.ListenOrigin(remoteBackend{NewClient(s.URL, s.Token), s.h}, req.Origin, req.Proxy, s.h.Store.RemoteTLSDir())
+		g, err := remote.ListenOrigin(remoteBackend{NewClient(s.URL, s.Token), s}, req.Origin, req.Proxy, s.h.Store.RemoteTLSDir())
 		if err != nil {
 			fail(w, invalid(err.Error()))
 			return
@@ -93,10 +137,13 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 		}
 		s.remoteMu.Lock()
 		defer s.remoteMu.Unlock()
+		var err error
 		if s.remote != nil {
-			s.remote.Revoke()
+			err = s.remote.Revoke()
+		} else {
+			err = remote.RevokeStoredDevices(s.h.Store.RemoteTLSDir())
 		}
-		result(w, struct{}{}, nil)
+		result(w, struct{}{}, err)
 	})
 }
 func (c *Client) RemoteState() (v remote.State, err error) {

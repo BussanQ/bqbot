@@ -28,7 +28,7 @@ func TestPairedClientsShareWorkspace(t *testing.T) {
 	if err := api.SaveRoom(room); err != nil {
 		t.Fatal(err)
 	}
-	g, err := remote.Listen(remoteBackend{api, server.h}, "127.0.0.1:0", "https://chat.example")
+	g, err := remote.Listen(remoteBackend{api, server}, "127.0.0.1:0", "https://chat.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +85,7 @@ func TestPairedClientsShareWorkspace(t *testing.T) {
 			}
 		}
 	}
+	call("GET", "/api/partner-config?bot="+other.ID, nil, 401)
 	pair(false)
 	dir := call("GET", "/api/directory", nil, 200).Body.String()
 	for _, want := range []string{allowed.ID, other.ID, thread.ID, room.Name} {
@@ -95,6 +96,27 @@ func TestPairedClientsShareWorkspace(t *testing.T) {
 	call("GET", "/api/providers", nil, 200)
 	call("POST", "/api/messages?scope=thread&id="+allowed.ID+"&bot="+allowed.ID, map[string]string{"text": "shared history"}, 200)
 	pair(true)
+	var config remote.PartnerConfig
+	configPath := "/api/partner-config?bot=" + other.ID
+	if err := json.Unmarshal(call("GET", configPath, nil, 200).Body.Bytes(), &config); err != nil {
+		t.Fatal(err)
+	}
+	if config.Profile.Name != other.Name || len(config.Engines) == 0 || config.Revision == "" {
+		t.Fatal("incomplete partner configuration")
+	}
+	config.Profile.Name = "Mobile name"
+	config.Profile.Persona = "Test role"
+	update := map[string]any{"revision": config.Revision, "profile": config.Profile}
+	call("POST", configPath, update, 200)
+	changed, err := server.h.Bot(other.ID)
+	if err != nil || changed.Name != config.Profile.Name || changed.Persona != config.Profile.Persona {
+		t.Fatal("profile was not saved", err)
+	}
+	call("POST", configPath, update, 400)
+	call("POST", "/api/partner-config?bot=missing", update, 400)
+	if strings.Contains(call("GET", "/api/directory", nil, 200).Body.String(), config.Profile.Persona) {
+		t.Fatal("directory leaked persona")
+	}
 	got := call("GET", "/api/conversation?scope=thread&id="+allowed.ID+"&bot="+allowed.ID, nil, 200)
 	if !strings.Contains(got.Body.String(), "shared history") {
 		t.Fatal("native client did not see the browser message")

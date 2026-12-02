@@ -293,7 +293,7 @@ function renderHeader() {
   const status = c.closed ? "只读会话" : waitingForUser(c) || (c.busy ? (r ? "讨论中" : "正在回复") :
     missingCLI ? "未检测到 CLI" : "");
   $("conversation-header").innerHTML =
-    `${r ? `<span class="avatar">${icon("hash")}</span>` : avatar(b || { name: "B" })}<div><h1>${esc(title)}</h1><p><span class="status-dot"></span>${esc([source, status].filter(Boolean).join(" · "))}</p></div><div class="header-actions">${r ? `<button class="room-people" type="button" data-room-members aria-controls="inspector" aria-label="查看 ${r.members.length} 位群成员">${icon("users")}<span>${r.members.length} 位成员</span></button>` : ""}${missingCLI ? '<button class="secondary" data-repair-agent>配置 CLI</button>' : !r && b?.engine === "bqbot" ? '<button class="secondary" data-repair-agent>模型服务</button>' : ""}<button class="icon-button" data-menu aria-label="更多操作">${icon("dots")}</button></div>`;
+    `${r ? `<span class="avatar">${icon("hash")}</span>` : avatar(b || { name: "B" })}<div><h1>${esc(title)}</h1><p><span class="status-dot"></span>${esc([source, status].filter(Boolean).join(" · "))}</p></div><div class="header-actions">${r ? `<button class="room-people" type="button" data-room-members aria-controls="inspector" aria-label="查看 ${r.members.length} 位群成员">${icon("users")}<span>${r.members.length} 位成员</span></button>` : ""}${missingCLI ? '<button class="secondary" data-repair-agent>配置 CLI</button>' : !r && b?.engine === "bqbot" ? '<button class="secondary" data-repair-agent>模型服务</button>' : ""}${client && !r && b ? `<button type="button" class="icon-button" data-partner-config aria-label="伙伴配置" title="伙伴配置">${icon("settings")}</button>` : ""}<button class="icon-button" data-menu aria-label="更多操作">${icon("dots")}</button></div>`;
 }
 function renderWelcome() {
   const c = state.conversation,
@@ -513,7 +513,6 @@ function renderInspector() {
   button.disabled = !c;
   button.title = label;
   button.setAttribute("aria-label", label);
-  $("details-label").textContent = label;
   panel.hidden = !detailsOpen || !c;
   button.setAttribute("aria-expanded", String(!panel.hidden));
   if (panel.hidden) return;
@@ -533,6 +532,7 @@ function renderInspector() {
     ${row("引擎", agentName(b?.engine))}${row("模型", b?.model || "默认模型")}`;
   const approvalModes = { ask: "逐次询问", "auto-edit": "自动编辑", "full-auto": "完全自动" };
   const actions = [];
+  if (client && !r && b) actions.push(`<button class="detail-action" data-partner-config>${icon("settings")}伙伴配置</button>`);
   if (!client) {
     actions.push(`<button class="detail-action" data-edit>${icon("settings")}编辑${r ? "空间" : "伙伴"}</button>`,
       `<button class="detail-action" data-memories>${icon("memory")}对话记忆</button>`);
@@ -609,14 +609,32 @@ function openAgentPicker() {
   renderAgentDirectory($("dialog-body").firstElementChild, state, icon);
 }
 
-function openBot(b, { engine } = {}) {
+async function openPartnerConfig(b) {
+  if (!b) return;
+  openDialog("伙伴配置", '<p class="form-help" role="status">正在读取伙伴配置…</p>');
+  const generation = dialogGeneration;
+  let config;
+  try {
+    config = await bridge("PartnerConfig", b.id);
+  } catch (error) {
+    if ($("dialog").open && dialogGeneration === generation) {
+      $("dialog-body").textContent = error.status === 404 ? "请更新并重启电脑上的 bqbot，再打开伙伴配置。" : error.message;
+    }
+    return;
+  }
+  if (!$("dialog").open || dialogGeneration !== generation) return;
+  if (currentRoom() || currentBot()?.id !== b.id) return $("dialog").close();
+  openBot({ ...config.profile, id: b.id }, { config });
+}
+
+function openBot(b, { engine, config } = {}) {
   if (!b && !engine) return openAgentPicker();
   const original = b || { engine, name: agentName(engine), approval_mode: "ask" };
   const profile = field("伙伴名称", "name", original.name, { required: true, max: 120 });
   const details = `<details class="agent-profile-details"${b ? " open" : ""}><summary>伙伴资料</summary>
     ${field("头像文字 / Emoji", "avatar", original.avatar, { max: 8, placeholder: "留空使用名字首字" })}
     ${field("角色与工作方式", "persona", original.persona, { textarea: true })}</details>`;
-  const computer = b ? `<section class="menu-group settings-links"><h3>电脑</h3><div class="menu-items"><button type="button" data-bot-computer>${icon("monitor")}<span><strong>伙伴的电脑</strong><small data-computer-status>正在读取…</small></span>${icon("next")}</button></div></section><p class="form-help">配置电脑会离开此页面，未保存的伙伴修改不会保留。</p>` : "";
+  const computer = b && !client ? `<section class="menu-group settings-links"><h3>电脑</h3><div class="menu-items"><button type="button" data-bot-computer>${icon("monitor")}<span><strong>伙伴的电脑</strong><small data-computer-status>正在读取…</small></span>${icon("next")}</button></div></section><p class="form-help">配置电脑会离开此页面，未保存的伙伴修改不会保留。</p>` : "";
   openDialog(
     b ? "编辑 AI 伙伴" : "添加 AI 伙伴",
     `<form>${profile}${chatFields(field, original)}
@@ -625,14 +643,20 @@ function openBot(b, { engine } = {}) {
     async (data) => {
       const latest = b && botByID(b.id);
       if (b && !latest) throw new Error("这位伙伴已删除，请重新选择。");
-      const bot = { ...(latest || original), ...Object.fromEntries(data) };
-      bot.name = bot.name.trim();
-      bot.model = bot.model.trim();
-      await mutate({ kind: "save-bot", bot });
+      const profile = Object.fromEntries(data);
+      profile.name = profile.name.trim();
+      profile.model = profile.model.trim();
+      if (config) {
+        await mutate({ kind: "save-partner-config", id: b.id, revision: config.revision, profile });
+      } else {
+        await mutate({ kind: "save-bot", bot: { ...(latest || original), ...profile } });
+      }
     },
   );
   const form = $("dialog-body").querySelector("form");
-  syncAgentFields = bindChatFields(form, original, () => modelPicker.entries(), (engine) => modelPicker.load(engine));
+  syncAgentFields = config
+    ? bindChatFields(form, original, () => config.engines)
+    : bindChatFields(form, original, () => modelPicker.entries(), (engine) => modelPicker.load(engine));
   if (!computer) return;
   const status = form.querySelector("[data-computer-status]");
   computerUI
@@ -1239,6 +1263,7 @@ $("welcome").onclick = (e) => {
   $("draft").focus();
 };
 $("conversation-header").onclick = run(async (e) => {
+  if (e.target.closest("[data-partner-config]")) return openPartnerConfig(currentBot());
   if (e.target.closest("[data-menu]")) openMenu();
   if (e.target.closest("[data-room-members]")) {
     detailsOpen = true;
@@ -1252,6 +1277,7 @@ $("status").onclick = run(async (e) => {
     await mutate({ kind: "dismiss-status" });
 });
 $("inspector").onclick = run(async (e) => {
+  if (e.target.closest("[data-partner-config]")) return openPartnerConfig(currentBot());
   const member = e.target.closest("[data-address-member]");
   if (member && currentRoom()) {
     if (matchMedia("(max-width: 850px)").matches) {

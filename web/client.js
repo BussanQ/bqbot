@@ -147,6 +147,11 @@ async function action(v) {
       generation++;
       return room;
     }
+    case "save-partner-config":
+      await request("/api/partner-config?bot=" + encodeURIComponent(v.id), { revision: v.revision, profile: v.profile });
+      directoryAt = 0;
+      generation++;
+      return;
     case "create-thread": {
       const bot = v.bot_id || v.id || selected?.bot;
       const thread = await request("/api/threads", { bot, title: v.text });
@@ -220,6 +225,8 @@ async function files(source) {
 }
 export async function clientCall(method, value) {
   switch (method) {
+    case "PartnerConfig":
+      return request("/api/partner-config?bot=" + encodeURIComponent(value));
     case "State":
       return state();
     case "Action":

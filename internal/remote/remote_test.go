@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -112,5 +114,133 @@ func TestPairLimitsAndExpiry(t *testing.T) {
 	data, _ := json.Marshal(g.State())
 	if strings.Contains(string(data), "code") {
 		t.Fatal("code in state")
+	}
+}
+
+func deviceRequest(g *Gateway, method, path, body, token string) int {
+	r := httptest.NewRequest(method, g.origin+path, strings.NewReader(body))
+	r.Header.Set("Origin", g.origin)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, r)
+	return w.Code
+}
+
+func TestDeviceGrantsSurviveRestart(t *testing.T) {
+	dir := t.TempDir()
+	start := func() *Gateway {
+		t.Helper()
+		g, err := listenProxy(&fakeBackend{}, "127.0.0.1:0", "https://chat.example", dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { g.Close() })
+		return g
+	}
+	pair := func(g *Gateway) string {
+		t.Helper()
+		code, err := g.PairCode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := request(g, "POST", "/pair", `{"code":"`+code+`","native":true}`, nil)
+		if w.Code != 200 {
+			t.Fatal(w.Code)
+		}
+		var reply struct {
+			Token string `json:"device_token"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || len(reply.Token) != 64 || len(w.Result().Cookies()) != 0 {
+			t.Fatal("invalid mobile pairing response")
+		}
+		token := reply.Token
+		path := filepath.Join(dir, "paired-devices.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0600 || strings.Contains(string(data), token) || strings.Contains(string(data), code) || !strings.Contains(string(data), deviceDigest(token)) {
+			t.Fatal("unsafe stored device record")
+		}
+		return token
+	}
+	g := start()
+	first, second := pair(g), pair(g)
+	g.Close()
+	g = start()
+	if deviceRequest(g, "GET", "/bots", "", first) != 200 || g.State().Devices != 2 {
+		t.Fatal("restart lost devices")
+	}
+	if deviceRequest(g, "POST", "/logout", "{}", first) != 200 {
+		t.Fatal("logout failed")
+	}
+	g.Close()
+	g = start()
+	if deviceRequest(g, "GET", "/bots", "", first) != 401 || deviceRequest(g, "GET", "/bots", "", second) != 200 {
+		t.Fatal("logout was not specific and persistent")
+	}
+	if err := g.Revoke(); err != nil {
+		t.Fatal(err)
+	}
+	g.Close()
+	g = start()
+	if deviceRequest(g, "GET", "/bots", "", second) != 401 {
+		t.Fatal("revoked device restored")
+	}
+}
+
+func TestLegacyMobileGrantMigration(t *testing.T) {
+	dir := t.TempDir()
+	const origin = "https://chat.example"
+	phone, browser, expired := strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64)
+	path := filepath.Join(dir, "paired-devices.json")
+	now := time.Now()
+	data, err := json.Marshal(map[string]any{"origin": origin, "trust": "system", "sessions": map[string]time.Time{
+		deviceDigest(phone): now.Add(time.Hour), deviceDigest(browser): now.Add(time.Hour), deviceDigest(expired): now.Add(-time.Hour),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	start := func(origin string) *Gateway {
+		t.Helper()
+		g, err := listenProxy(&fakeBackend{}, "127.0.0.1:0", origin, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { g.Close() })
+		return g
+	}
+	g := start(origin)
+	cookie := func(value string) *http.Cookie { return &http.Cookie{Name: "bqbot_device", Value: value} }
+	if request(g, "GET", "/bots", "", cookie(browser)).Code != 200 || deviceRequest(g, "GET", "/bots", "", expired) != 401 || deviceRequest(g, "GET", "/bots", "", phone) != 200 {
+		t.Fatal("legacy grant migration")
+	}
+	g.Close()
+	other := start("https://elsewhere.example")
+	if deviceRequest(other, "GET", "/bots", "", phone) != 401 {
+		t.Fatal("cross-origin grant")
+	}
+	other.Close()
+	g = start(origin)
+	d := g.sessions[deviceDigest(phone)]
+	if d.Kind != "mobile" || !d.Expires.IsZero() || d.expired(now.AddDate(50, 0, 0)) || deviceRequest(g, "GET", "/bots", "", phone) != 200 {
+		t.Fatal("mobile grant not durable")
+	}
+	if request(g, "GET", "/bots", "", cookie(phone)).Code != 401 || !g.sessions[deviceDigest(browser)].expired(now.AddDate(0, 0, 1)) {
+		t.Fatal("cookie access was extended")
+	}
+	code, _ := g.PairCode()
+	w := request(g, "POST", "/pair", `{"code":"`+code+`"}`, nil)
+	c := w.Result().Cookies()[0]
+	if !g.sessions[deviceDigest(c.Value)].expired(now.Add(25*time.Hour)) || deviceRequest(g, "GET", "/bots", "", c.Value) != 401 {
+		t.Fatal("new browser grant promoted")
 	}
 }
