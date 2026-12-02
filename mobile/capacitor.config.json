@@ -2,6 +2,7 @@
   "appId": "dev.bussanq.bqbot.mobile",
   "appName": "bqbot",
   "webDir": "www",
+  "loggingBehavior": "none",
   "plugins": {
     "Keyboard": { "resize": "none" }
   }

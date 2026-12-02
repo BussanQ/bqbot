@@ -1,6 +1,7 @@
 package webgo
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+	qrcode "github.com/skip2/go-qrcode"
 )
 
 type RemoteAction struct {
@@ -53,9 +55,22 @@ func (d *Desktop) Remote(r RemoteAction) (json.RawMessage, error) {
 	case "disable":
 		err = api.DisableRemote()
 	case "pair-workspace":
-		var code string
-		code, err = api.PairDevice()
-		v = map[string]string{"code": code}
+		offer, e := api.PairingOffer()
+		if e != nil {
+			return nil, e
+		}
+		if offer.Version != 1 || offer.Trust == "" {
+			return nil, errors.New("请更新并重新启动本机 bqbot 服务，再生成配对二维码")
+		}
+		payload, e := json.Marshal(offer)
+		if e != nil {
+			return nil, e
+		}
+		png, e := qrcode.Encode(string(payload), qrcode.Medium, -6)
+		if e != nil {
+			return nil, e
+		}
+		v = map[string]string{"offer": string(payload), "code": offer.Code, "origin": offer.Origin, "qr": base64.StdEncoding.EncodeToString(png)}
 	case "revoke":
 		err = api.RevokeRemote()
 	default:

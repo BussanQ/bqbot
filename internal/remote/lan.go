@@ -58,7 +58,7 @@ func ListenOrigin(backend Backend, origin string, proxy bool, certDir string) (*
 	if err != nil {
 		return nil, fmt.Errorf("监听 %s 失败：%w", address, err)
 	}
-	cert, publicPath, err := lanCertificate(certDir, ip)
+	identity, err := lanCertificate(certDir, ip)
 	if err != nil {
 		ln.Close()
 		return nil, err
@@ -69,5 +69,5 @@ func ListenOrigin(backend Backend, origin string, proxy bool, certDir string) (*
 	} else {
 		origin = "https://" + address
 	}
-	return serveGateway(backend, origin, ln, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}, publicPath), nil
+	return serveGateway(backend, origin, ln, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{identity.cert}}, identity.publicPath, identity.pin), nil
 }

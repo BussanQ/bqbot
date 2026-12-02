@@ -33,8 +33,8 @@ func TestRemoteManagementLifecycle(t *testing.T) {
 	} {
 		statusIs(t, client.do("POST", "/v1/remote/pair", old, nil), http.StatusBadRequest)
 	}
-	code, err := client.PairDevice()
-	if err != nil || len(code) != 10 {
+	offer, err := client.PairingOffer()
+	if err != nil || len(offer.Code) != 10 || offer.Trust != "system" || offer.Origin != state.Origin || offer.Version != 1 {
 		t.Fatal("pairing failed", err)
 	}
 	if err = client.RevokeRemote(); err != nil {

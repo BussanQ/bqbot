@@ -1,11 +1,11 @@
 // Browser and Capacitor clients share the same paired workspace API and conversation UI.
+import { httpsOrigin, loadPairedHost, nativeRequest, pairingCandidate, parsePairingOffer, savePairedHost } from "./pairing.js";
+
 const native = !!window.Capacitor?.isNativePlatform?.();
 const $ = (id) => document.getElementById(id);
 const empty = () => ({ bots: [], rooms: [], engines: [], threads: {}, unread: {}, conversation: null });
-let endpoint = native ? localStorage.getItem("bqbot-server") || "" : location.origin;
-let deviceToken = "",
-  selected = null,
-  directory = null;
+let host = { origin: native ? "" : location.origin, trust: "system", token: "" };
+let selected = null, directory = null;
 let lastView = null;
 let authenticated = false,
   generation = 0,
@@ -14,13 +14,17 @@ let authenticated = false,
 function pairScreen(message = "") {
   authenticated = false;
   selected = directory = null;
-  deviceToken = "";
   lastView = null;
   generation++;
   $("client-error").textContent = message;
+  $("client-code").value = "";
+  $("client-server").disabled = !native;
+  $("client-server").value = native ? host.origin : "";
   $("client-server-field").hidden = !native;
-  $("client-server").required = native;
-  $("client-server").value = native ? endpoint : "";
+  $("client-manual").hidden = native;
+  $("client-manual-toggle").hidden = !native;
+  $("client-manual-toggle").setAttribute("aria-expanded", "false");
+  $("client-scan").hidden = !native;
   $("client-pair").hidden = false;
   document.querySelector(".workspace").hidden = true;
 }
@@ -30,7 +34,7 @@ function connected() {
   $("client-pair").hidden = true;
   document.querySelector(".workspace").hidden = false;
 }
-async function request(path, body) {
+async function request(path, body, peer = host) {
   const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const conversation = path.startsWith("/api/conversation?");
@@ -39,21 +43,12 @@ async function request(path, body) {
   const method = body === undefined ? "GET" : "POST";
   let status, data, etag;
   if (native) {
-    headers.Origin = endpoint;
-    if (deviceToken) headers.Authorization = "Bearer " + deviceToken;
-    const result = await window.Capacitor.Plugins.CapacitorHttp.request({
-      url: endpoint + path,
-      method,
-      headers,
-      data: body,
-      responseType: "json",
-      disableRedirects: true,
-      connectTimeout: 10000,
-      readTimeout: 45000,
-    });
-    status = result.status;
-    data = result.data;
-    etag = new Headers(result.headers).get("etag");
+    try {
+      ({ status, data, etag } = await nativeRequest(window.Capacitor.Plugins, peer, path, body, previous?.etag));
+    } catch (error) {
+      if (error.code === "PIN_VALIDATION" && authenticated && peer === host) pairScreen(error.message);
+      throw error;
+    }
   } else {
     const res = await fetch(path, {
       method,
@@ -67,13 +62,16 @@ async function request(path, body) {
     if (status !== 304) data = await res.json();
   }
   if (status === 304 && previous) return previous.data;
-  if (status === 401 && authenticated) {
-    location.reload();
+  if (status === 401 && authenticated && peer === host) {
+    pairScreen("配对已失效，请重新连接。");
     throw Error("配对已失效，请重新连接。");
   }
-  if (status < 200 || status >= 300)
-    throw Error(status === 401 ? "配对码无效或已过期。" : data?.error || "连接失败，请检查服务地址。");
-  if (conversation) lastView = { path, etag, data };
+  if (status < 200 || status >= 300) {
+    const error = Error(status === 401 ? "配对码无效或已过期。" : data?.error || "连接失败，请检查服务地址。");
+    error.status = status;
+    throw error;
+  }
+  if (conversation && peer === host) lastView = { path, etag, data };
   return data;
 }
 function target(scope, id) {
@@ -286,56 +284,137 @@ function configureKeyboardAccessory() {
 
 export async function startClient(refresh) {
   document.documentElement.dataset.client = native ? "mobile" : "web";
-  pairScreen();
+  let restoreError = "", legacy = false;
+  if (native) {
+    try {
+      const saved = await loadPairedHost(window.Capacitor.Plugins);
+      if (saved) host = saved;
+      else if (localStorage.getItem("bqbot-server")) {
+        // Previous builds restored an HttpOnly cookie via CapacitorHttp.
+        host.origin = httpsOrigin(localStorage.getItem("bqbot-server"));
+        legacy = true;
+      }
+    } catch {
+      restoreError = "无法读取已保存的配对信息。请解锁设备后重试，或重新扫描电脑上的二维码。";
+    }
+    $("client-pair-help").textContent = "在电脑「设置 → 远程访问」点击「配对手机」，用这台手机扫描二维码。";
+    $("client-code-label").textContent = "配对码或复制的配对信息";
+    $("client-code").removeAttribute("pattern");
+    $("client-code").maxLength = 4096;
+    $("client-code").oninput = () => {
+      $("client-server-field").hidden = $("client-code").value.trimStart().startsWith("{");
+      $("client-server").disabled = $("client-server-field").hidden;
+    };
+  }
+  pairScreen(restoreError);
   configureKeyboardAccessory();
   $("client-nav").onclick = () => document.documentElement.toggleAttribute("data-nav-open");
   $("client-shade").onclick = () => document.documentElement.removeAttribute("data-nav-open");
   $("client-logout").onclick = async () => {
     try {
       await request("/logout", {});
+      if (native && !legacy) await savePairedHost(window.Capacitor.Plugins, { ...host, token: "" });
       location.reload();
     } catch (e) {
       $("status").hidden = false;
       $("status").textContent = e.message;
     }
   };
-  $("client-form").onsubmit = async (e) => {
-    e.preventDefault();
-    const submit = e.target.querySelector("button");
-    submit.disabled = true;
-    try {
-      if (native) {
-        const u = new URL($("client-server").value.trim());
-        if (
-          u.protocol !== "https:" ||
-          u.username ||
-          u.password ||
-          u.pathname !== "/" ||
-          u.search ||
-          u.hash
-        )
-          throw Error("请输入完整的 HTTPS 服务地址，例如 https://chat.example.com");
-        endpoint = u.origin;
-      }
-      const result = await request("/pair", { code: $("client-code").value.trim(), native });
-      deviceToken = result.device_token || "";
-      if (native) localStorage.setItem("bqbot-server", endpoint);
-      connected();
-      await refresh();
-    } catch (e) {
-      $("client-error").textContent = e.message;
-    } finally {
-      submit.disabled = false;
-    }
+
+  const form = $("client-form");
+  const submit = form.querySelector('[type="submit"]');
+  const scan = $("client-scan"), manual = $("client-manual-toggle");
+  const camera = $("client-camera");
+  let scanner = null;
+  manual.onclick = () => {
+    const fields = $("client-manual");
+    fields.hidden = !fields.hidden;
+    manual.setAttribute("aria-expanded", String(!fields.hidden));
   };
-  // Browser and native network stacks can restore their own HttpOnly device cookies.
-  if (endpoint) {
+
+  async function pair(offer) {
+    if (restoreError && offer.trust === "system") throw Error(restoreError);
+    const candidate = pairingCandidate(offer, host);
+    const result = await request("/pair", { code: offer.code, native }, candidate);
+    if (native) {
+      if (!/^[0-9a-f]{64}$/.test(result?.device_token || "")) throw Error("主机未返回有效设备凭据。");
+      candidate.token = result.device_token;
+      try {
+        await savePairedHost(window.Capacitor.Plugins, candidate);
+      } catch (error) {
+        // The code has already been redeemed. Revoke the unsaved session on this host.
+        await request("/logout", {}, candidate).catch(() => {});
+        throw error;
+      }
+      localStorage.removeItem("bqbot-server");
+      legacy = false;
+      restoreError = "";
+    }
+    host = candidate;
+    connected();
+    await refresh();
+  }
+
+  async function connect(readOffer) {
+    if (submit.disabled) return;
+    generation++; // A startup reconnect may still be in flight.
+    submit.disabled = scan.disabled = manual.disabled = true;
+    $("client-error").textContent = "";
     try {
-      directory = await request("/api/directory");
-      directoryAt = Date.now();
-      connected();
-    } catch {
-      /* The pairing form stays available on a fresh device. */
+      const offer = await readOffer();
+      if (offer) await pair(offer);
+    } catch (error) {
+      $("client-error").textContent = error.message;
+    } finally {
+      submit.disabled = scan.disabled = manual.disabled = false;
+    }
+  }
+  scan.onclick = () => connect(async () => {
+    const { scanPairingCode } = await import("./pairing-scanner.js");
+    scanner = new AbortController();
+    const { signal } = scanner;
+    camera.hidden = false;
+    scan.hidden = manual.hidden = $("client-manual").hidden = true;
+    manual.setAttribute("aria-expanded", "false");
+    try {
+      const text = await scanPairingCode($("client-camera-preview"), signal);
+      return text ? parsePairingOffer(text) : null;
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    } finally {
+      scanner = null;
+      camera.hidden = true;
+      scan.hidden = manual.hidden = false;
+    }
+  });
+  $("client-scan-cancel").onclick = () => scanner?.abort();
+  document.addEventListener("visibilitychange", () => { if (document.hidden) scanner?.abort(); });
+  window.addEventListener("pagehide", () => scanner?.abort());
+
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    return connect(() => {
+      const code = $("client-code").value.trim();
+      if (native && code.startsWith("{")) return parsePairingOffer(code);
+      if (!/^\d{10}$/.test(code)) throw Error("请输入十位配对码。");
+      const origin = native ? httpsOrigin($("client-server").value.trim()) : location.origin;
+      return { code, origin, trust: origin === host.origin ? host.trust : "system" };
+    });
+  };
+
+  const initial = generation;
+  if (!native || host.token || legacy) {
+    try {
+      const restored = await request("/api/directory");
+      if (initial === generation) {
+        directory = restored;
+        directoryAt = Date.now();
+        connected();
+      }
+    } catch (error) {
+      if (initial === generation && (host.token || error.code === "PIN_VALIDATION")) {
+        $("client-error").textContent = error.status === 401 ? "配对已过期，请在电脑上重新生成配对码。" : error.message;
+      }
     }
   }
   await refresh();

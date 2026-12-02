@@ -85,6 +85,7 @@ let refreshing = false,
   dialogGeneration = 0,
   messageSignature = "",
   navSignature = "",
+  inspectorMarkup = "",
   approvalSignature = "";
 let syncAgentFields;
 const drafts = new Map(),
@@ -200,6 +201,7 @@ function render() {
     key = c?.id || "",
     changed = key !== conversationKey;
   if (changed) {
+    if (client && matchMedia("(max-width: 850px)").matches) detailsOpen = false;
     chatMedia.reset();
     mentions.close();
     closeAttachmentMenu();
@@ -228,7 +230,6 @@ function render() {
     $("status").innerHTML =
       `<span>${esc(state.status)}</span><button class="close-button" data-dismiss aria-label="关闭提示" title="关闭提示">${icon("close")}</button>`;
   $("new-thread").disabled = !currentBot() || !!c?.room_id;
-  $("details").disabled = !c;
   if (changed) requestAnimationFrame(bottom);
 }
 function renderNavigation() {
@@ -507,9 +508,16 @@ function renderInspector() {
   const b = currentBot(),
     r = currentRoom(),
     c = state.conversation;
-  $("inspector").hidden = !detailsOpen || !c;
-  if (!detailsOpen || !c) return;
-  if (!r && b && !workDirs.has(b.id)) {
+  const panel = $("inspector"), button = $("details");
+  const label = r ? "群聊详情" : "伙伴详情";
+  button.disabled = !c;
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  $("details-label").textContent = label;
+  panel.hidden = !detailsOpen || !c;
+  button.setAttribute("aria-expanded", String(!panel.hidden));
+  if (panel.hidden) return;
+  if (!client && !r && b && !workDirs.has(b.id)) {
     workDirs.set(b.id, "");
     bridge("WorkDir", b.id)
       .then((dir) => {
@@ -518,8 +526,33 @@ function renderInspector() {
       })
       .catch(() => workDirs.delete(b.id));
   }
-  $("inspector").innerHTML =
-    `<div class="section-label"><span>${r ? "空间详情" : "关于这位伙伴"}</span><button class="close-button" data-hide-details aria-label="关闭详情" title="关闭详情">${icon("close")}</button></div>${r ? `<span class="avatar large">${icon("hash")}</span>` : avatar(b, true)}<h3>${esc(r?.name || b?.name)}</h3><p>${esc(r?.instructions || b?.persona || "")}</p>${r ? roomMembersHTML(r, c) : `<div class="section-label">运行配置</div><div class="detail-row"><span>引擎</span><strong>${esc(agentName(b?.engine))}</strong></div><div class="detail-row"><span>模型</span><strong>${esc(b?.model || "默认模型")}</strong></div>`}<div class="detail-row"><span>消息</span><strong>${c.messages?.length || 0} 条</strong></div>${!r ? `${hasTools(b?.engine) ? `<div class="detail-row"><span>工具权限</span><strong>${{ ask: "逐次询问", "auto-edit": "自动编辑", "full-auto": "完全自动" }[b?.approval_mode || "ask"] || "逐次询问"}</strong></div>` : ""}${workDirs.get(b?.id) ? `<div class="detail-row"><span>工作目录</span><strong>${esc(workDirs.get(b.id))}</strong></div>` : ""}` : ""}<hr><button class="detail-action" data-edit>${icon("settings")}编辑${r ? "空间" : "伙伴"}</button><button class="detail-action" data-memories>${icon("memory")}对话记忆</button>${!r ? `<button class="detail-action" data-folder>${icon("folder")}打开工作目录</button><button class="detail-action" data-new-thread>${icon("compose")}新建对话</button>` : ""}`;
+
+  const row = (name, value) => `<div class="detail-row"><span>${name}</span><strong>${esc(value)}</strong></div>`;
+  const profile = r ? r.instructions : b?.persona;
+  const config = r ? roomMembersHTML(r, c) : `<div class="section-label">运行配置</div>
+    ${row("引擎", agentName(b?.engine))}${row("模型", b?.model || "默认模型")}`;
+  const approvalModes = { ask: "逐次询问", "auto-edit": "自动编辑", "full-auto": "完全自动" };
+  const actions = [];
+  if (!client) {
+    actions.push(`<button class="detail-action" data-edit>${icon("settings")}编辑${r ? "空间" : "伙伴"}</button>`,
+      `<button class="detail-action" data-memories>${icon("memory")}对话记忆</button>`);
+    if (!r) actions.push(`<button class="detail-action" data-folder>${icon("folder")}打开工作目录</button>`);
+  }
+  if (!r && b && (!client || state.can_create)) {
+    actions.push(`<button class="detail-action" data-new-thread>${icon("compose")}新建对话</button>`);
+  }
+  const html = `<div class="section-label"><span>${r ? "空间详情" : "关于这位伙伴"}</span><button class="close-button" data-hide-details aria-label="关闭详情" title="关闭详情">${icon("close")}</button></div>
+    ${r ? `<span class="avatar large">${icon("hash")}</span>` : avatar(b, true)}
+    <h3>${esc(r?.name || b?.name)}</h3>${profile ? `<p>${esc(profile)}</p>` : ""}
+    ${config}${row(client ? "已载入消息" : "消息", (c.messages?.length || 0) + " 条")}
+    ${!r && hasTools(b?.engine) && (!client || b?.approval_mode) ? row("工具权限", approvalModes[b?.approval_mode] || "逐次询问") : ""}
+    ${!r && workDirs.get(b?.id) ? row("工作目录", workDirs.get(b.id)) : ""}
+    ${actions.length ? "<hr>" + actions.join("") : ""}`;
+  // Keep focus on the open panel when the paired client polls the same conversation.
+  if (html !== inspectorMarkup) {
+    panel.innerHTML = html;
+    inspectorMarkup = html;
+  }
 }
 
 function field(label, name, value = "", options = {}) {
@@ -1117,6 +1150,7 @@ const modelPicker = createModelPicker({
 $("details").onclick = () => {
   detailsOpen = !detailsOpen;
   renderInspector();
+  if (detailsOpen) $("inspector").querySelector("[data-hide-details]")?.focus({ preventScroll: true });
 };
 const toolsUI = createToolsUI({ bridge, openDialog, field, dialogActions, getBots: () => state.bots || [], notify, run });
 const remoteUI = createRemoteUI({ bridge, openDialog, field, dialogActions, notify, run });

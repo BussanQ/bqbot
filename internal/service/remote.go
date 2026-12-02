@@ -83,8 +83,8 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 			fail(w, invalid("remote access is disabled"))
 			return
 		}
-		code, err := s.remote.PairCode()
-		result(w, map[string]string{"code": code}, err)
+		offer, err := s.remote.PairingOffer()
+		result(w, offer, err)
 	})
 	mux.HandleFunc("POST /v1/remote/revoke", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{}
@@ -115,10 +115,15 @@ func (c *Client) EnableRemoteAccess(origin string, proxy bool) (v remote.State, 
 func (c *Client) DisableRemote() error { return c.do("POST", "/v1/remote/disable", struct{}{}, nil) }
 func (c *Client) RevokeRemote() error  { return c.do("POST", "/v1/remote/revoke", struct{}{}, nil) }
 func (c *Client) PairDevice() (string, error) {
-	var v map[string]string
-	err := c.do("POST", "/v1/remote/pair", struct{}{}, &v)
-	if err == nil && v["code"] == "" {
+	offer, err := c.PairingOffer()
+	return offer.Code, err
+}
+
+func (c *Client) PairingOffer() (remote.PairingOffer, error) {
+	var offer remote.PairingOffer
+	err := c.do("POST", "/v1/remote/pair", struct{}{}, &offer)
+	if err == nil && offer.Code == "" {
 		err = errors.New("missing pairing code")
 	}
-	return v["code"], err
+	return offer, err
 }

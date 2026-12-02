@@ -1,8 +1,10 @@
 package remote
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"net"
 	"net/http"
 	"net/netip"
@@ -31,16 +33,27 @@ func lanRoots(t *testing.T, path string) *x509.CertPool {
 func TestLANCertificateReuse(t *testing.T) {
 	ip := netip.MustParseAddr("192.168.12.34")
 	dir := t.TempDir()
-	_, path, err := lanCertificate(dir, ip)
+	first, err := lanCertificate(dir, ip)
 	if err != nil {
 		t.Fatal(err)
 	}
-	roots := lanRoots(t, path)
-	cert, _, err := lanCertificate(dir, ip)
+	roots := lanRoots(t, first.publicPath)
+	second, err := lanCertificate(dir, ip)
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if first.pin == "" || first.pin != second.pin || len(second.cert.Certificate) != 2 {
+		t.Fatal("the rotating server certificate must present the stable paired authority")
+	}
+	authority, err := x509.ParseCertificate(second.cert.Certificate[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := sha256.Sum256(authority.RawSubjectPublicKeyInfo)
+	if second.pin != "sha256/"+base64.StdEncoding.EncodeToString(pin[:]) {
+		t.Fatal("pairing pin does not identify the authority presented over TLS")
+	}
+	leaf, err := x509.ParseCertificate(second.cert.Certificate[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,11 +100,14 @@ func TestLANGatewayHTTPS(t *testing.T) {
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Fatal(res.StatusCode)
 	}
-	code, err := g.PairCode()
+	offer, err := g.PairingOffer()
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest("POST", origin+"/pair", strings.NewReader(`{"code":"`+code+`"}`))
+	if offer.Origin != origin || offer.Version != 1 || !strings.HasPrefix(offer.Trust, "sha256/") {
+		t.Fatal("missing LAN identity in pairing offer")
+	}
+	req, err := http.NewRequest("POST", origin+"/pair", strings.NewReader(`{"code":"`+offer.Code+`"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

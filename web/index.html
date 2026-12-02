@@ -15,10 +15,19 @@
   <body>
     <section id="client-pair" hidden><form id="client-form">
       <span class="brand-mark" aria-hidden="true">bq</span><h1>连接到 bqbot</h1>
-      <p>在桌面「设置 → 远程访问」生成配对码。连接手机时，点「配对手机」即可访问整个聊天工作区。</p>
-      <label id="client-server-field" hidden>HTTPS 服务地址<input id="client-server" type="url" placeholder="https://chat.example.com" autocapitalize="none" spellcheck="false"></label>
-      <label>配对码<input id="client-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{10}" maxlength="10" required></label>
-      <p id="client-error" role="alert"></p><button type="submit" class="primary">连接</button>
+      <p id="client-pair-help">在桌面「设置 → 远程访问」点击「配对手机」，输入显示的十位配对码。</p>
+      <button id="client-scan" type="button" class="primary" hidden>扫码连接</button>
+      <div id="client-camera" hidden>
+        <video id="client-camera-preview" autoplay muted playsinline aria-label="配对二维码取景框"></video>
+        <button id="client-scan-cancel" type="button" class="secondary">取消扫码</button>
+      </div>
+      <button id="client-manual-toggle" type="button" class="secondary" aria-expanded="false" aria-controls="client-manual" hidden>手动连接</button>
+      <div id="client-manual">
+        <label><span id="client-code-label">配对码</span><input id="client-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{10}" maxlength="10" required></label>
+        <label id="client-server-field" hidden>HTTPS 服务地址<input id="client-server" type="url" placeholder="https://chat.example.com" autocapitalize="none" spellcheck="false"></label>
+        <button type="submit" class="primary">连接</button>
+      </div>
+      <p id="client-error" role="alert"></p>
     </form></section>
     <div class="workspace">
       <button id="client-shade" aria-label="关闭导航"></button><aside class="sidebar" aria-label="工作空间导航">
@@ -83,9 +92,11 @@
               class="icon-button"
               id="details"
               aria-label="伙伴详情"
+              aria-controls="inspector"
+              aria-expanded="false"
               title="伙伴详情"
             >
-              <span data-icon="panel"></span>
+              <span data-icon="panel"></span><span id="details-label">伙伴详情</span>
             </button>
           </div>
         </header>

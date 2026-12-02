@@ -40,6 +40,7 @@ type Gateway struct {
 	server          *http.Server
 	address         string
 	certificatePath string
+	pairTrust       string
 	code            [32]byte
 	expires         time.Time
 	attempts        int
@@ -66,7 +67,7 @@ func Listen(backend Backend, address, origin string) (*Gateway, error) {
 	if err != nil {
 		return nil, err
 	}
-	return serveGateway(backend, origin, ln, nil, ""), nil
+	return serveGateway(backend, origin, ln, nil, "", "system"), nil
 }
 
 func parseOrigin(origin string) (*url.URL, error) {
@@ -77,8 +78,8 @@ func parseOrigin(origin string) (*url.URL, error) {
 	return u, nil
 }
 
-func serveGateway(backend Backend, origin string, ln net.Listener, config *tls.Config, certificatePath string) *Gateway {
-	g := &Gateway{backend: backend, origin: origin, address: ln.Addr().String(), certificatePath: certificatePath, sessions: map[[32]byte]time.Time{}}
+func serveGateway(backend Backend, origin string, ln net.Listener, config *tls.Config, certificatePath, pairTrust string) *Gateway {
+	g := &Gateway{backend: backend, origin: origin, address: ln.Addr().String(), certificatePath: certificatePath, pairTrust: pairTrust, sessions: map[[32]byte]time.Time{}}
 	g.server = &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	if config != nil {
 		g.server.TLSConfig = config
@@ -104,6 +105,23 @@ func (g *Gateway) State() State {
 		}
 	}
 	return State{Enabled: true, Origin: g.origin, Address: g.address, Devices: len(g.sessions), CertificatePath: g.certificatePath}
+}
+
+// PairingOffer is transferred out of band from the desktop to the phone.
+// Trust is the LAN authority SPKI pin or "system" for an HTTPS reverse proxy.
+type PairingOffer struct {
+	Version int    `json:"bqbot_pair"`
+	Origin  string `json:"origin"`
+	Code    string `json:"code"`
+	Trust   string `json:"trust"`
+}
+
+func (g *Gateway) PairingOffer() (PairingOffer, error) {
+	code, err := g.PairCode()
+	if err != nil {
+		return PairingOffer{}, err
+	}
+	return PairingOffer{Version: 1, Origin: g.origin, Code: code, Trust: g.pairTrust}, nil
 }
 
 // PairCode creates a five-minute, single-use code for the chat workspace.

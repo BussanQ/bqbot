@@ -9,3 +9,8 @@ for (const entry of await readdir(source)) {
     await cp(new URL(entry, source), new URL(entry, target), { recursive: true });
   }
 }
+
+// The offline QR decoder is only used by the native camera screens.
+for (const [file, destination] of [["dist/jsQR.js", "jsQR.js"], ["LICENSE", "jsQR-LICENSE.txt"]]) {
+  await cp(new URL("./node_modules/jsqr/" + file, import.meta.url), new URL("vendor/" + destination, target));
+}

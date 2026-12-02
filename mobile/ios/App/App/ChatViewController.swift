@@ -4,6 +4,7 @@ import UIKit
 final class ChatViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         super.capacitorDidLoad()
+        bridge?.registerPluginInstance(PinnedHttpPlugin())
         guard let webView else { return }
 
         // UIKit moves the whole chat viewport with the docked keyboard.
