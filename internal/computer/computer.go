@@ -1,5 +1,4 @@
-// Package computer connects existing Boat desktops and Cua MCP desktops.
-// It never provisions a billable machine or implicitly enables host access.
+// Package computer connects Cua desktops and Linux workspaces.
 package computer
 
 import (
@@ -17,7 +16,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -165,9 +163,6 @@ func ExecuteWithStore(ctx context.Context, c store.ComputerConfig, a Action, hos
 			return Result{}, errors.New("computer token environment variable is missing or invalid")
 		}
 	}
-	if c.Provider == "boat" {
-		return boat(ctx, c, token, a)
-	}
 	return cua(ctx, c, token, a)
 }
 func screenshot(data []byte) (Result, error) {
@@ -219,53 +214,6 @@ func request(ctx context.Context, c store.ComputerConfig, token, method, path st
 		return nil, errors.New("computer response is invalid or too large")
 	}
 	return b, nil
-}
-func quote(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\"'\"'") + "'" }
-func boat(ctx context.Context, c store.ComputerConfig, token string, a Action) (Result, error) {
-	prefix := "/sandboxes/" + url.PathEscape(c.SandboxID)
-	command := "export DISPLAY=${DISPLAY:-:0}; "
-	file := "/tmp/bqbot-" + store.NewID() + ".png"
-	switch a.Kind {
-	case "screenshot":
-		command += "scrot -o " + quote(file)
-	case "click":
-		command += "xdotool mousemove --sync " + strconv.Itoa(a.X) + " " + strconv.Itoa(a.Y) + " click 1"
-	case "type":
-		command += "xdotool type --clearmodifiers -- " + quote(a.Text)
-	case "key":
-		command += "xdotool key --clearmodifiers " + quote(a.Key)
-	case "scroll":
-		button := "4"
-		if a.Direction == "down" {
-			button = "5"
-		}
-		command += "xdotool mousemove " + strconv.Itoa(a.X) + " " + strconv.Itoa(a.Y) + " click --repeat 3 " + button
-	}
-	b, e := request(ctx, c, token, "POST", prefix+"/commands", map[string]any{"command": command, "timeoutSeconds": 25}, 64<<10)
-	if e != nil {
-		return Result{}, e
-	}
-	var reply struct {
-		Success  bool `json:"success"`
-		ExitCode *int `json:"exitCode"`
-	}
-	if json.Unmarshal(b, &reply) != nil || !reply.Success || reply.ExitCode == nil || *reply.ExitCode != 0 {
-		return Result{}, errors.New("Boat desktop command failed; check desktop tools and sandbox state")
-	}
-	if a.Kind != "screenshot" {
-		return Result{}, nil
-	}
-	// The temporary frame name is unique, so concurrent previews cannot mix frames.
-	defer func() {
-		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		defer cancel()
-		_, _ = request(clean, c, token, "POST", prefix+"/commands", map[string]any{"command": "rm -f -- " + quote(file), "timeoutSeconds": 2}, 64<<10)
-	}()
-	b, e = request(ctx, c, token, "GET", prefix+"/artifacts?path="+url.QueryEscape(file), nil, maxImage)
-	if e != nil {
-		return Result{}, e
-	}
-	return screenshot(b)
 }
 func cua(ctx context.Context, c store.ComputerConfig, token string, a Action) (Result, error) {
 	headers := map[string]string{}

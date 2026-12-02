@@ -54,7 +54,7 @@ go run github.com/egoist/mygo/cmd/mygo@v0.7.1 build -platform darwin/arm64
 ## 仍需外部环境验收
 
 - Composio 授权与系统钥匙串，真实 CLI/云模型、外部 MCP 提供商。
-- Boat 账号、已有 VM/Cua、宿主屏幕和输入权限。VM 创建/启动由现有虚拟机工具管理。
+- 已有 VM/Cua、宿主屏幕和输入权限。VM 创建/启动由现有虚拟机工具管理。
 - 云语音、Chatterbox 推理、真实麦克风和 WebView SpeechRecognition 支持。
 - 手机、Tailscale/HTTPS 反向代理部署。
 - 原生团队文件选择/保存，工具表单所有分支和长内容/审批的视觉交互。

@@ -3,6 +3,7 @@ package harness
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/png"
@@ -78,21 +79,34 @@ func TestComputerScreenshotPersistsInTranscript(t *testing.T) {
 		t.Fatal(e)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/commands") {
-			w.Write([]byte(`{"success":true,"exitCode":0}`))
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
 			return
 		}
-		w.Write(frame.Bytes())
+		if len(req.ID) == 0 {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		var result any = map[string]string{"protocolVersion": "2025-06-18"}
+		if req.Method == "tools/call" {
+			result = map[string]any{"content": []map[string]string{{
+				"type": "image", "mimeType": "image/png", "data": base64.StdEncoding.EncodeToString(frame.Bytes()),
+			}}}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 	}))
 	defer server.Close()
-	t.Setenv("BQBOT_COMPUTER_TEST_TOKEN", "test")
 	rig := newRig(t, &computerTestEngine{})
 	bot := rig.bot("Computer", "computer-test", "")
 	bot.ApprovalMode = "full-auto"
 	if e := rig.st.SaveBot(bot); e != nil {
 		t.Fatal(e)
 	}
-	if e := rig.st.SaveComputer(store.ComputerConfig{BotID: bot.ID, Provider: "boat", URL: server.URL, Enabled: true, SandboxID: "test", TokenEnv: "BQBOT_COMPUTER_TEST_TOKEN"}); e != nil {
+	if e := rig.st.SaveComputer(store.ComputerConfig{BotID: bot.ID, Provider: "vm", URL: server.URL, Enabled: true}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e := rig.h.Send(bot, "screenshot"); e != nil {

@@ -9,7 +9,6 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -23,49 +22,6 @@ func pngFixture(t *testing.T) []byte {
 		t.Fatal(e)
 	}
 	return b.Bytes()
-}
-func TestComputerBoatScreenshotAndInput(t *testing.T) {
-	frame := pngFixture(t)
-	var commands []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer secret" {
-			t.Error("missing token")
-		}
-		if strings.HasSuffix(r.URL.Path, "/commands") {
-			var p struct {
-				Command string `json:"command"`
-			}
-			json.NewDecoder(r.Body).Decode(&p)
-			commands = append(commands, p.Command)
-			w.Write([]byte(`{"success":true,"exitCode":0}`))
-			return
-		}
-		if !strings.HasPrefix(r.URL.Query().Get("path"), "/tmp/bqbot-") {
-			t.Error("unsafe artifact path")
-		}
-		w.Write(frame)
-	}))
-	defer server.Close()
-	t.Setenv("COMPUTER_TEST_TOKEN", "secret")
-	c := store.ComputerConfig{BotID: "bot", Provider: "boat", URL: server.URL, TokenEnv: "COMPUTER_TEST_TOKEN", SandboxID: "sandbox", Enabled: true}
-	out, e := Execute(context.Background(), c, Action{Kind: "screenshot"})
-	if e != nil || out.Width != 4 || out.Height != 3 || out.Image == nil {
-		t.Fatal(out, e)
-	}
-	if len(commands) != 2 || !strings.Contains(commands[0], "scrot") || !strings.HasPrefix(commands[1], "rm -f -- ") {
-		t.Fatal(commands)
-	}
-	_, e = Execute(context.Background(), c, Action{Kind: "type", Text: "' $(touch /tmp/unsafe)"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if !strings.Contains(commands[2], `-- ''"'"' $(touch /tmp/unsafe)'`) {
-		t.Fatal("shell text was not quoted", commands[2])
-	}
-	_, e = Execute(context.Background(), c, Action{Kind: "scroll", X: 12, Y: 37, Direction: "down"})
-	if e != nil || !strings.HasSuffix(commands[len(commands)-1], "mousemove 12 37 click --repeat 3 5") {
-		t.Fatalf("scroll at requested coordinates: %v, %v", commands, e)
-	}
 }
 func TestComputerCuaConsentAndImage(t *testing.T) {
 	frame := base64.StdEncoding.EncodeToString(pngFixture(t))

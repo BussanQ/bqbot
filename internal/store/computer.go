@@ -20,18 +20,17 @@ type ComputerConfig struct {
 	URL         string `json:"url"`
 	TokenEnv    string `json:"token_env,omitempty"`
 	Managed     bool   `json:"managed,omitempty"`
-	SandboxID   string `json:"sandbox_id,omitempty"`
 }
 
 func (c ComputerConfig) Validate() error {
 	if !validID(c.BotID) {
 		return errors.New("invalid computer bot ID")
 	}
-	if c.Provider != "boat" && c.Provider != "vm" && c.Provider != "host" && c.Provider != "workspace" {
-		return errors.New("computer provider must be boat, vm, workspace or host")
+	if c.Provider != "vm" && c.Provider != "host" && c.Provider != "workspace" {
+		return errors.New("computer provider must be vm, workspace or host")
 	}
 	if c.Managed {
-		if c.Provider != "workspace" || c.URL != "" || c.TokenEnv != "" || c.SandboxID != "" || c.HostConsent {
+		if c.Provider != "workspace" || c.URL != "" || c.TokenEnv != "" || c.HostConsent {
 			return errors.New("managed Linux workspaces use automatic local connection settings")
 		}
 		return nil
@@ -42,8 +41,8 @@ func (c ComputerConfig) Validate() error {
 	// An empty host URL selects the bundled desktop-owned driver. Existing URLs
 	// keep their original target until the user explicitly migrates them.
 	if c.Provider == "host" && c.URL == "" {
-		if c.TokenEnv != "" || c.SandboxID != "" {
-			return errors.New("built-in host does not accept credentials or sandbox IDs")
+		if c.TokenEnv != "" {
+			return errors.New("built-in host does not accept credentials")
 		}
 		return nil
 	}
@@ -61,10 +60,7 @@ func (c ComputerConfig) Validate() error {
 	if c.TokenEnv != "" && !envIdentifier(c.TokenEnv) {
 		return errors.New("computer token must name an environment variable")
 	}
-	if c.Provider == "boat" && (!validID(c.SandboxID) || c.TokenEnv == "") {
-		return errors.New("Boat requires sandbox ID and token environment variable")
-	}
-	if c.Provider == "workspace" && (c.TokenEnv == "" || c.SandboxID != "" || c.HostConsent) {
+	if c.Provider == "workspace" && (c.TokenEnv == "" || c.HostConsent) {
 		return errors.New("Workspace Bridge requires a token environment variable and its own endpoint")
 	}
 	if strings.ContainsAny(c.URL, "\r\n\x00") {

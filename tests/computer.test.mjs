@@ -44,8 +44,8 @@ test("new local computer hides connection credentials and saves explicit consent
   assert.equal(env.nodes.get("[data-connection]").hidden, true);
   assert.equal(env.form.elements.url.required, false);
   assert.equal(env.form.elements.token_env.disabled, true);
-  await env.save({ provider: "host", enabled: "on", host_consent: "on", url: "stale", token_env: "STALE", sandbox_id: "stale" });
-  assert.deepEqual(env.calls.at(-1).config, { bot_id: "bot", provider: "host", url: "", token_env: "", sandbox_id: "", enabled: true, host_consent: true });
+  await env.save({ provider: "host", enabled: "on", host_consent: "on", url: "stale", token_env: "STALE" });
+  assert.deepEqual(env.calls.at(-1).config, { bot_id: "bot", provider: "host", url: "", token_env: "", enabled: true, host_consent: true });
 });
 
 test("legacy local HTTP connections migrate only after explicit selection", async () => {
@@ -96,7 +96,7 @@ test("local Linux starts without connection fields, remote Bridge retains them",
   assert.equal(env.nodes.get("[data-connection]").hidden, true);
   assert.equal(env.form.elements.url.required, false);
   await env.save({ provider: "local-workspace", enabled: "on", url: "stale", token_env: "OLD" });
-  assert.deepEqual(env.calls.at(-1).config, { bot_id: "bot", provider: "workspace", managed: true, enabled: true, url: "", token_env: "", sandbox_id: "", host_consent: false });
+  assert.deepEqual(env.calls.at(-1).config, { bot_id: "bot", provider: "workspace", managed: true, enabled: true, url: "", token_env: "", host_consent: false });
   env.form.elements.provider.value = "workspace";
   env.form.onchange();
   assert.equal(env.nodes.get("[data-connection]").hidden, false);

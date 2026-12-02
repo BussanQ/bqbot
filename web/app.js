@@ -229,7 +229,6 @@ function render() {
   if (state.status)
     $("status").innerHTML =
       `<span>${esc(state.status)}</span><button class="close-button" data-dismiss aria-label="关闭提示" title="关闭提示">${icon("close")}</button>`;
-  $("new-thread").disabled = !currentBot() || !!c?.room_id;
   if (changed) requestAnimationFrame(bottom);
 }
 function renderNavigation() {
@@ -279,21 +278,30 @@ function renderHeader() {
     r = currentRoom(),
     c = state.conversation,
     meta = currentMeta();
-  const title = r?.name || b?.name || "你的 AI 工作空间";
-  $("conversation-header").hidden = !c;
-  $("breadcrumb").textContent = r
-    ? "协作空间"
-    : meta && meta.id !== meta.bot_id
-      ? niceTitle(meta)
-      : title;
+  const button = $("conversation-config");
+  $("empty-title").hidden = !!c;
+  button.hidden = !c;
+  $("conversation-menu").hidden = !c;
+  $("conversation-status").hidden = true;
   if (!c) return;
+
   const engine = state.engines?.find((e) => e.name === b?.engine);
   const missingCLI = !r && engine?.available === false && hasTools(engine.name);
-  const source = r ? "群聊 · 自主回复" : agentName(b?.engine) || "";
+  const name = r?.name || b?.name || "对话";
+  const thread = !r && meta && meta.id !== meta.bot_id ? niceTitle(meta) : "";
+  const title = thread && thread !== name ? `${name} / ${thread}` : name;
+  const engineSettings = !client && (missingCLI || b?.engine === "bqbot");
+  const label = r ? (client ? "查看群成员" : "编辑协作空间")
+    : engineSettings ? (missingCLI ? "配置 CLI" : "模型服务") : "伙伴配置";
+  button.dataset.engineSettings = String(engineSettings);
+  button.title = label;
+  button.setAttribute("aria-label", `${title} · ${label}`);
+  $("conversation-avatar").innerHTML = r ? `<span class="avatar">${icon("hash")}</span>` : avatar(b);
+  $("conversation-name").textContent = title;
   const status = c.closed ? "只读会话" : waitingForUser(c) || (c.busy ? (r ? "讨论中" : "正在回复") :
     missingCLI ? "未检测到 CLI" : "");
-  $("conversation-header").innerHTML =
-    `${r ? `<span class="avatar">${icon("hash")}</span>` : avatar(b || { name: "B" })}<div><h1>${esc(title)}</h1><p><span class="status-dot"></span>${esc([source, status].filter(Boolean).join(" · "))}</p></div><div class="header-actions">${r ? `<button class="room-people" type="button" data-room-members aria-controls="inspector" aria-label="查看 ${r.members.length} 位群成员">${icon("users")}<span>${r.members.length} 位成员</span></button>` : ""}${missingCLI ? '<button class="secondary" data-repair-agent>配置 CLI</button>' : !r && b?.engine === "bqbot" ? '<button class="secondary" data-repair-agent>模型服务</button>' : ""}${client && !r && b ? `<button type="button" class="icon-button" data-partner-config aria-label="伙伴配置" title="伙伴配置">${icon("settings")}</button>` : ""}<button class="icon-button" data-menu aria-label="更多操作">${icon("dots")}</button></div>`;
+  $("conversation-status").textContent = status;
+  $("conversation-status").hidden = !status;
 }
 function renderWelcome() {
   const c = state.conversation,
@@ -1164,7 +1172,6 @@ const handleAgentChoice = run(async (event) => {
 $("welcome").addEventListener("click", handleAgentChoice);
 $("dialog").addEventListener("click", handleAgentChoice);
 $("new-room").onclick = () => openRoom();
-$("new-thread").onclick = openThread;
 const modelPicker = createModelPicker({
   getBot: currentBot, getKey: () => conversationKey, getEngines: () => state.engines || [],
   read: (engine) => bridge("Models", engine),
@@ -1262,15 +1269,20 @@ $("welcome").onclick = (e) => {
   renderComposer();
   $("draft").focus();
 };
-$("conversation-header").onclick = run(async (e) => {
-  if (e.target.closest("[data-partner-config]")) return openPartnerConfig(currentBot());
-  if (e.target.closest("[data-menu]")) openMenu();
-  if (e.target.closest("[data-room-members]")) {
+$("conversation-menu").onclick = openMenu;
+$("conversation-config").onclick = run(async () => {
+  const r = currentRoom(), b = currentBot();
+  if (r) {
+    if (!client) return openRoom(r);
     detailsOpen = true;
     renderInspector();
     $("inspector").querySelector("[data-address-member]")?.focus();
+    return;
   }
-  if (e.target.closest("[data-repair-agent]")) await openSettings(currentBot().engine);
+  if (!b) return;
+  if (client) return openPartnerConfig(b);
+  if ($("conversation-config").dataset.engineSettings === "true") return openSettings(b.engine);
+  openBot(b);
 });
 $("status").onclick = run(async (e) => {
   if (e.target.closest("[data-dismiss]"))

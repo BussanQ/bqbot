@@ -113,7 +113,6 @@ async function state() {
     c.pending ||= [];
   }
   document.documentElement.toggleAttribute("data-providers", directory.providers);
-  document.documentElement.toggleAttribute("data-threads", directory.can_create);
   document.documentElement.toggleAttribute("data-workspace", !!directory.workspace);
   return { ...empty(), ...directory, selected: choice?.bot || "", conversation: c };
 }

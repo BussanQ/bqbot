@@ -502,7 +502,7 @@ kbd {
   min-height: max(59px, var(--mygo-titlebar-height, 0px));
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 8px;
   padding: 0 max(24px, var(--mygo-titlebar-inset-right, 0px)) 0 24px;
   border-bottom: 1px solid var(--line);
   --app-region: drag;
@@ -511,35 +511,38 @@ kbd {
 .topbar svg {
   display: block;
 }
-.breadcrumb {
+.conversation-title {
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+#conversation-config {
   display: flex;
   align-items: center;
-  gap: 12px;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--muted);
-  min-width: 0;
+  gap: 9px;
+  max-width: 100%;
+  padding: 4px;
+  border-radius: 8px;
+  font: inherit;
 }
-.breadcrumb strong {
-  font-weight: 500;
-  color: var(--text);
-  max-width: 220px;
+#conversation-config:hover { background: var(--soft); }
+#conversation-avatar { display: flex; flex: none; }
+#conversation-avatar .avatar { width: 30px; height: 30px; border-radius: 9px; }
+#conversation-name, #conversation-status {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.breadcrumb svg {
-  width: 15px;
-  height: 15px;
-}
-.slash {
-  opacity: 0.4;
-}
+#conversation-status { color: var(--muted); font-size: 12px; }
 .topbar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex: none;
+  gap: 4px;
+  margin-left: auto;
 }
+#conversation-menu svg { stroke-width: 3; }
 .chat-layout {
   display: flex;
   min-height: 0;
@@ -551,52 +554,6 @@ kbd {
   display: flex;
   flex-direction: column;
   position: relative;
-}
-.conversation-header {
-  padding: 14px 28px;
-  border-bottom: 1px solid var(--line);
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex: none;
-}
-.conversation-header h1 {
-  font-size: 16px;
-  line-height: 24px;
-  letter-spacing: 0;
-  margin: 0 0 4px;
-  font-weight: 600;
-}
-.conversation-header p {
-  margin: 0;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.header-actions {
-  display: flex;
-  gap: 4px;
-  margin-left: auto;
-}
-.header-actions [data-menu] {
-  width: 34px;
-  height: 34px;
-  border: 1px solid var(--line);
-  background: var(--card);
-  box-shadow: 0 1px 3px #0000001a;
-  color: var(--text);
-}
-.header-actions [data-menu]:hover {
-  background: var(--soft);
-  border-color: var(--muted);
-}
-.header-actions [data-menu] svg {
-  width: 20px;
-  height: 20px;
-  stroke-width: 3.2;
 }
 .message-scroll {
   flex: 1;
@@ -1826,9 +1783,6 @@ select,
   .composer-area {
     padding: 12px 24px 16px;
   }
-  .conversation-header {
-    padding: 24px 24px;
-  }
   .suggestions {
     gap: 8px;
   }
@@ -1902,9 +1856,6 @@ select,
   }
   .topbar {
     padding-left: 24px;
-  }
-  .breadcrumb {
-    gap: 8px;
   }
   .conversation-width {
     padding: 0 24px 16px;
@@ -2102,7 +2053,6 @@ input[type=checkbox] { accent-color: var(--accent); }
 @media (max-height: 620px) {
   .welcome { padding-top: 12px; }
   .welcome-emblem { width: 40px; height: 40px; font-size: 23px; margin-bottom: 7px; }
-  .conversation-header { padding-block: 8px; }
 }
 
 .agent-row[aria-current=page]::after, .room-row.selected::after,
@@ -2151,12 +2101,7 @@ input[type=checkbox] { accent-color: var(--accent); }
 #search-results .search-result + .search-result { border-top: 1px solid var(--line); }
 #search-results .search-result:hover { background: var(--accent-soft); }
 
-.room-people {
-  display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px;
-  color: var(--muted); border-radius: 7px; white-space: nowrap; font-size: 13px;
-}
-.room-people svg { width: 16px; height: 16px; }
-.room-people:hover, .room-roster button:hover { color: var(--accent); background: var(--accent-soft); }
+.room-roster button:hover { color: var(--accent); background: var(--accent-soft); }
 .room-roster { list-style: none; padding: 0; margin: 0 0 18px; }
 .room-roster li + li { border-top: 1px solid var(--line); }
 .room-roster button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 4px; text-align: left; border-radius: 7px; }
@@ -2194,10 +2139,9 @@ input[type=checkbox] { accent-color: var(--accent); }
 [data-client] .window-space { min-height: 16px; height: 16px; }
 [data-client] #client-logout { display: inline-flex; }
 [data-client] :is(#search,#new-bot,#show-hidden,#model,#dictate,#voice-call,#voice-stop,#computer-panel,#send-mode,.composer-divider,[data-menu],[data-speak-message],.local-status,.composer-hint,#settings-nav),
-[data-client]:not([data-providers]) :is(#settings,[data-repair-agent]),
-[data-client]:not([data-workspace]) #new-room,
-[data-client]:not([data-threads]) #new-thread { display: none !important; }
-[data-client] .topbar-actions { min-width: 0; }
+[data-client]:not([data-providers]) #settings,
+[data-client]:not([data-workspace]) #new-room { display: none !important; }
+[data-client] #conversation-config { min-height: 44px; }
 [data-client] .topbar .icon-button, [data-client] [data-partner-config].icon-button { width: 44px; height: 44px; }
 [data-client] #details[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
 [data-client] .composer-area { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
@@ -2211,11 +2155,9 @@ input[type=checkbox] { accent-color: var(--accent); }
   [data-client][data-nav-open] #client-shade { display: block; position: fixed; inset: 0; z-index: 14; background: #0005; border: 0; }
   [data-client] #client-nav { display: inline-flex; }
   [data-client] .topbar { padding: 0 10px; gap: 4px; min-height: 46px; }
-  [data-client] .topbar .breadcrumb { flex: 1; overflow: hidden; white-space: nowrap; }
   [data-client] .inspector { width: min(300px, 88%); padding: 12px 18px max(16px, env(safe-area-inset-bottom)); overscroll-behavior: contain; }
   [data-client] .inspector > .section-label:first-child { margin: 0 0 12px; }
   [data-client] .inspector .close-button { width: 44px; height: 44px; }
-  [data-client] .conversation-header { padding: 10px 14px; }
   [data-client] .conversation-width { padding: 0 12px 14px; }
   [data-client] .suggestions { grid-template-columns: 1fr; }
   [data-client] .welcome { padding: 16px 0; }
