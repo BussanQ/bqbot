@@ -176,6 +176,10 @@ func validateSend(req sendRequest) error {
 			return invalid("invalid attachment name")
 		}
 		switch a.MIME {
+		case driver.FileMIME:
+			if !driver.ValidFileName(a.Name) {
+				return invalid("invalid file name")
+			}
 		case "image/png", "image/jpeg", "image/gif", "image/webp":
 		default:
 			return invalid("unsupported image MIME type")
@@ -191,7 +195,7 @@ func validateSend(req sendRequest) error {
 		if total > 12<<20 {
 			return invalid("attachments exceed 12 MiB")
 		}
-		if http.DetectContentType(data) != a.MIME {
+		if a.MIME != driver.FileMIME && http.DetectContentType(data) != a.MIME {
 			return invalid("attachment content does not match MIME type")
 		}
 	}

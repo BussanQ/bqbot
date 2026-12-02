@@ -21,7 +21,7 @@ import (
 
 // Handles identifies the commands to dispatch before starting the desktop.
 func Handles(args []string) bool {
-	return len(args) > 0 && (args[0] == "team" || args[0] == "run" || args[0] == "control")
+	return len(args) > 0 && (args[0] == "team" || args[0] == "run" || args[0] == "control" || args[0] == "web")
 }
 
 // Connect reads the private discovery file; credentials are never command args.
@@ -67,10 +67,13 @@ func Execute(ctx context.Context, args []string, in io.Reader, out, stderr io.Wr
 // ExecuteWithClient permits isolated local-service tests and embedding.
 func ExecuteWithClient(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, api *service.Client) int {
 	if !Handles(args) {
-		fmt.Fprintln(stderr, "usage: bqbot team apply|export|presets | run | control")
+		fmt.Fprintln(stderr, "usage: bqbot team apply|export|presets | run | control | web")
 		return 2
 	}
 	fail := func(err error) int { fmt.Fprintln(stderr, err); return 1 }
+	if args[0] == "web" {
+		return webCommand(args[1:], api, out, stderr)
+	}
 	if args[0] == "control" {
 		if len(args) != 1 {
 			return 2

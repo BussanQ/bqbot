@@ -2,18 +2,21 @@
 package remote
 
 import (
+	"bqbot/web"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	_ "embed"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"math/big"
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -27,35 +30,47 @@ type Backend interface {
 	Transcript(string) ([]store.Message, error)
 	Send(string, string, []driver.Attachment, string) (store.Message, error)
 }
+type PairOptions struct {
+	BotIDs    []string `json:"bot_ids"`
+	RoomIDs   []string `json:"room_ids,omitempty"`
+	Threads   bool     `json:"threads,omitempty"`
+	Providers bool     `json:"providers,omitempty"`
+}
 type session struct {
-	expires time.Time
-	bots    map[string]bool
+	rooms     map[string]bool
+	threads   bool
+	providers bool
+	expires   time.Time
+	bots      map[string]bool
 }
 
-// Gateway never exposes the local service token, settings, or approval endpoints.
+// Gateway serves shared clients using device-scoped sessions. The local service
+// token and tool approval endpoints stay on the host.
 type Gateway struct {
-	mu       sync.Mutex
-	backend  Backend
-	origin   string
-	server   *http.Server
-	address  string
-	code     [32]byte
-	expires  time.Time
-	attempts int
-	bots     map[string]bool
-	sessions map[[32]byte]session
+	mu              sync.Mutex
+	backend         Backend
+	origin          string
+	server          *http.Server
+	address         string
+	certificatePath string
+	code            [32]byte
+	expires         time.Time
+	attempts        int
+	grant           session
+	sessions        map[[32]byte]session
 }
 type State struct {
-	Enabled bool   `json:"enabled"`
-	Origin  string `json:"origin,omitempty"`
-	Address string `json:"address,omitempty"`
-	Devices int    `json:"devices"`
+	Enabled         bool     `json:"enabled"`
+	Origin          string   `json:"origin,omitempty"`
+	Address         string   `json:"address,omitempty"`
+	Devices         int      `json:"devices"`
+	CertificatePath string   `json:"certificate_path,omitempty"`
+	LANOrigins      []string `json:"lan_origins,omitempty"`
 }
 
 func Listen(backend Backend, address, origin string) (*Gateway, error) {
-	u, err := url.Parse(origin)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("remote origin must be an HTTPS origin without a path")
+	if _, err := parseOrigin(origin); err != nil {
+		return nil, err
 	}
 	host, _, err := net.SplitHostPort(address)
 	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
@@ -65,10 +80,27 @@ func Listen(backend Backend, address, origin string) (*Gateway, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &Gateway{backend: backend, origin: origin, address: ln.Addr().String(), sessions: map[[32]byte]session{}}
+	return serveGateway(backend, origin, ln, nil, ""), nil
+}
+
+func parseOrigin(origin string) (*url.URL, error) {
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || strings.Contains(origin, "#") {
+		return nil, errors.New("请输入完整的 HTTPS 地址，不含路径、账号或查询参数")
+	}
+	return u, nil
+}
+
+func serveGateway(backend Backend, origin string, ln net.Listener, config *tls.Config, certificatePath string) *Gateway {
+	g := &Gateway{backend: backend, origin: origin, address: ln.Addr().String(), certificatePath: certificatePath, sessions: map[[32]byte]session{}}
 	g.server = &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
-	go g.server.Serve(ln)
-	return g, nil
+	if config != nil {
+		g.server.TLSConfig = config
+		go g.server.ServeTLS(ln, "", "")
+	} else {
+		go g.server.Serve(ln)
+	}
+	return g
 }
 func (g *Gateway) Close() error { g.Revoke(); return g.server.Close() }
 func (g *Gateway) Revoke() {
@@ -76,6 +108,7 @@ func (g *Gateway) Revoke() {
 	defer g.mu.Unlock()
 	g.sessions = map[[32]byte]session{}
 	g.expires = time.Time{}
+	g.grant = session{}
 }
 func (g *Gateway) State() State {
 	g.mu.Lock()
@@ -85,11 +118,16 @@ func (g *Gateway) State() State {
 			delete(g.sessions, key)
 		}
 	}
-	return State{true, g.origin, g.address, len(g.sessions)}
+	return State{Enabled: true, Origin: g.origin, Address: g.address, Devices: len(g.sessions), CertificatePath: g.certificatePath}
 }
 
 // PairCode creates a five-minute, one-use code scoped to existing bots.
 func (g *Gateway) PairCode(ids []string) (string, error) {
+	return g.PairDevice(PairOptions{BotIDs: ids})
+}
+
+func (g *Gateway) PairDevice(options PairOptions) (string, error) {
+	ids := options.BotIDs
 	bots, err := g.backend.Bots()
 	if err != nil {
 		return "", err
@@ -102,7 +140,25 @@ func (g *Gateway) PairCode(ids []string) (string, error) {
 			}
 		}
 	}
-	if len(ids) == 0 || len(allowed) != len(ids) {
+	rooms := map[string]bool{}
+	if len(options.RoomIDs) > 0 {
+		backend, ok := g.backend.(chatBackend)
+		if !ok {
+			return "", errors.New("room access unavailable")
+		}
+		list, err := backend.Rooms()
+		if err != nil {
+			return "", err
+		}
+		for _, id := range options.RoomIDs {
+			for _, room := range list {
+				if room.ID == id {
+					rooms[id] = true
+				}
+			}
+		}
+	}
+	if len(rooms) != len(options.RoomIDs) || (len(ids)+len(rooms) == 0 && !options.Providers) || len(allowed) != len(ids) {
 		return "", errors.New("select distinct existing bots for this device")
 	}
 	n, err := rand.Int(rand.Reader, big.NewInt(9000000000))
@@ -115,7 +171,7 @@ func (g *Gateway) PairCode(ids []string) (string, error) {
 	g.code = sha256.Sum256([]byte(code))
 	g.expires = time.Now().Add(5 * time.Minute)
 	g.attempts = 0
-	g.bots = allowed
+	g.grant = session{bots: allowed, rooms: rooms, threads: options.Threads, providers: options.Providers}
 	return code, nil
 }
 func respond(w http.ResponseWriter, status int, v any) {
@@ -127,11 +183,14 @@ func reject(w http.ResponseWriter, status int) {
 	respond(w, status, map[string]string{"error": http.StatusText(status)})
 }
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeLimit(w, r, v, 64<<10)
+}
+func decodeLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 	if strings.Split(r.Header.Get("Content-Type"), ";")[0] != "application/json" {
 		reject(w, 415)
 		return false
 	}
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
 	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
 		reject(w, 400)
@@ -143,7 +202,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	if "https://"+r.Host != g.origin {
 		reject(w, 403)
 		return
@@ -152,31 +211,41 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, 403)
 		return
 	}
-	if r.Method == "GET" && r.URL.Path == "/" {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		io.WriteString(w, page)
-		return
-	}
-	if r.Method == "GET" && r.URL.Path == "/app.css" {
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		io.WriteString(w, pageStyle)
-		return
-	}
-	if r.Method == "GET" && r.URL.Path == "/app.js" {
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		io.WriteString(w, script)
-		return
+	if r.Method == "GET" || r.Method == "HEAD" {
+		asset := strings.TrimPrefix(r.URL.Path, "/")
+		if asset == "" {
+			asset = "index.html"
+		}
+		if fs.ValidPath(asset) && (path.Ext(asset) != "" || strings.HasPrefix(asset, "vendor/")) {
+			if info, err := fs.Stat(web.Assets, asset); err == nil && info.Mode().IsRegular() {
+				if asset == "index.html" {
+					data, _ := web.Assets.ReadFile(asset)
+					w.Header().Set("Content-Type", "text/html; charset=utf-8")
+					if r.Method == "GET" {
+						io.WriteString(w, strings.Replace(string(data), "connect-src 'none'", "connect-src 'self'", 1))
+					}
+				} else {
+					http.ServeFileFS(w, r, web.Assets, asset)
+				}
+				return
+			}
+		}
 	}
 	if r.Method == "POST" && r.URL.Path == "/pair" {
 		g.pair(w, r)
 		return
 	}
-	cookie, err := r.Cookie("bqbot_device")
-	if err != nil {
+	var token string
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+		token = strings.TrimPrefix(auth, "Bearer ")
+	} else if cookie, err := r.Cookie("bqbot_device"); err == nil {
+		token = cookie.Value
+	}
+	if len(token) != 64 {
 		reject(w, 401)
 		return
 	}
-	key := sha256.Sum256([]byte(cookie.Value))
+	key := sha256.Sum256([]byte(token))
 	g.mu.Lock()
 	s, ok := g.sessions[key]
 	if time.Now().After(s.expires) {
@@ -186,6 +255,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Unlock()
 	if !ok {
 		reject(w, 401)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		g.chatAPI(w, r, s)
 		return
 	}
 	switch {
@@ -255,7 +328,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 func (g *Gateway) pair(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Code string `json:"code"`
+		Code   string `json:"code"`
+		Native bool   `json:"native,omitempty"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -278,24 +352,16 @@ func (g *Gateway) pair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := hex.EncodeToString(secret[:])
-	g.sessions[sha256.Sum256([]byte(token))] = session{time.Now().Add(24 * time.Hour), g.bots}
+	grant := g.grant
+	grant.expires = time.Now().Add(24 * time.Hour)
+	g.sessions[sha256.Sum256([]byte(token))] = grant
+	g.grant = session{}
 	g.expires = time.Time{}
 	http.SetCookie(w, &http.Cookie{Name: "bqbot_device", Value: token, Path: "/", MaxAge: 86400, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+	if req.Native {
+		respond(w, 200, map[string]string{"device_token": token})
+		return
+	}
+
 	respond(w, 200, struct{}{})
 }
-
-//go:embed page.html
-var page string
-
-//go:embed page.css
-var pageStyle string
-
-const script = `const $=id=>document.getElementById(id);
-async function call(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});if(!r.ok)throw Error(r.status===401?'请重新配对':r.status===403?'此伙伴未授权':'请求失败');return r.json();}
-function fail(e){$('status').textContent=e.message;}
-async function refresh(){const id=$('bots').value;if(!id)return;const messages=await call('/transcript?bot='+encodeURIComponent(id));if($('bots').value!==id)return;$('messages').replaceChildren(...messages.map(m=>{const p=document.createElement('p');const mine=m.role==='user'&&!m.from;p.classList.toggle('own',mine);p.textContent=(m.from||(mine?'你':'伙伴'))+'：'+m.text;return p;}));}
-async function connect(){const bots=await call('/bots');$('bots').replaceChildren(...bots.map(b=>{const o=document.createElement('option');o.value=b.id;o.textContent=b.name;return o;}));$('pair').hidden=true;$('chat').hidden=false;await refresh();}
-$('pair').onsubmit=async e=>{e.preventDefault();try{await call('/pair',{code:e.target.code.value});e.target.reset();await connect();$('status').textContent='已连接';}catch(e){fail(e);}};
-$('send').onsubmit=async e=>{e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;try{await call('/send',{bot:$('bots').value,text:e.target.text.value});e.target.reset();await refresh();}catch(e){fail(e);}finally{button.disabled=false;}};
-$('bots').onchange=()=>refresh().catch(fail);$('logout').onclick=async()=>{try{await call('/logout',{});location.reload();}catch(e){fail(e);}};
-setInterval(()=>{if(!$('chat').hidden&&!document.hidden)refresh().catch(fail);},2500);connect().catch(()=>{});`

@@ -126,7 +126,11 @@ export interface ProviderChange {
 export interface RemoteAction {
   kind: string;
   origin: string;
+  proxy?: boolean;
   bot_ids: string[];
+  room_ids?: string[];
+  threads?: boolean;
+  providers?: boolean;
 }
 
 export interface Room {

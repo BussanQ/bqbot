@@ -44,7 +44,7 @@ func main() {
 		os.Exit(code)
 	}
 	if len(os.Args) > 1 && os.Args[1] != "serve" {
-		fmt.Fprintln(os.Stderr, "usage: bqbot [serve | team apply/export/presets | run | control]")
+		fmt.Fprintln(os.Stderr, "usage: bqbot [serve | team apply/export/presets | run | control | web]")
 		os.Exit(2)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "serve" {

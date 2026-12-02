@@ -1,6 +1,9 @@
 package harness
 
-import "bqbot/internal/store"
+import (
+	"bqbot/internal/store"
+	"slices"
+)
 
 // FullSnapshot reconciles all private, delegated and channel conversations at
 // one runtime sequence, including idle persisted replies and pending approvals.
@@ -114,4 +117,51 @@ func (h *Harness) snapshotWorkLocked(u *Update, match func(*turn) bool) {
 			}
 		}
 	}
+}
+
+// ConversationSnapshot reads the persisted messages, partial replies and queue
+// for one chat at the same point in time as the running turns.
+func (h *Harness) ConversationSnapshot(id string, room bool) (Update, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var u Update
+	var err error
+	if room {
+		u.RoomID = id
+		u.Messages, err = h.Store.RoomTranscript(id)
+	} else {
+		u.ThreadID = id
+		u.Messages, err = h.Store.ThreadTranscript(id)
+	}
+	if err != nil {
+		return u, err
+	}
+	matches := func(t *turn) bool {
+		if room {
+			return t.roomID == id
+		}
+		return t.roomID == "" && t.thread.ID == id
+	}
+	h.snapshotWorkLocked(&u, matches)
+	for _, t := range h.running {
+		if matches(t) {
+			if reply := t.visibleReply(); reply != nil {
+				u.Messages = append(u.Messages, *reply)
+			}
+		}
+	}
+	// A room's concurrently running turns can refer to the same user message.
+	seen := make(map[string]bool, len(u.Messages))
+	u.Messages = slices.DeleteFunc(u.Messages, func(m store.Message) bool {
+		if m.ID == "" {
+			return false
+		}
+		if seen[m.ID] {
+			return true
+		}
+		seen[m.ID] = true
+		return false
+	})
+	slices.SortStableFunc(u.Messages, func(a, b store.Message) int { return a.At.Compare(b.At) })
+	return u, nil
 }

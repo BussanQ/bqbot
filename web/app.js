@@ -1,3 +1,4 @@
+import { bindAttachmentMenu } from "./attachment-menu.js";
 import { installSelectMenus } from "./select-menu.js";
 import { createMentionPicker } from "./mentions.js";
 import { createModelPicker } from "./model-picker.js";
@@ -12,6 +13,8 @@ import { createComputerUI } from "./computer.js";
 import { agentName, bindChatFields, canSteer, chatFields, hasTools, renderAgentDirectory } from "./agents.js";
 
 const paths = {
+  file: "M6 3h8l4 4v14H6zM14 3v5h4",
+  camera: "M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
   plus: "M12 5v14M5 12h14",
   search: "M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
   settings:
@@ -64,11 +67,10 @@ const $ = (id) => document.getElementById(id);
 installSelectMenus();
 for (const el of document.querySelectorAll("[data-icon]"))
   el.innerHTML = icon(el.dataset.icon);
-const bridge = (method, ...args) => {
-  if (!window.mygo)
-    return Promise.reject(new Error("请通过 bqbot 桌面应用打开此界面。"));
-  return window.mygo.call("Desktop." + method, ...args);
-};
+const client = window.mygo ? null : import("./client.js");
+const bridge = (method, ...args) => client
+  ? client.then(module => module.clientCall(method, ...args))
+  : window.mygo.call("Desktop." + method, ...args);
 const action = (payload) => bridge("Action", payload);
 let state = { bots: [], rooms: [], threads: {}, engines: [], unread: {} },
   conversationKey = "",
@@ -89,7 +91,8 @@ const drafts = new Map(),
   replyDrafts = new Map(),
   imageDrafts = new Map(),
   sending = new Set();
-const botByID = (id) => (state.bots || []).find((b) => b.id === id);
+const botByID = (id) => (state.bots || []).find((b) => b.id === id) ||
+  (Object.hasOwn(state.member_names || {}, id) ? {id, name:state.member_names[id]} : undefined);
 const currentBot = () => botByID(state.conversation?.bot_id || state.selected);
 const currentRoom = () =>
   (state.rooms || []).find((r) => r.id === state.conversation?.room_id);
@@ -149,7 +152,7 @@ async function refresh() {
       refreshAgain = false;
       state = await bridge("State");
       render();
-      voiceUI.onConversation(state).catch(showError);
+      if (!client) voiceUI.onConversation(state).catch(showError);
     } while (refreshAgain);
   } finally {
     refreshing = false;
@@ -172,8 +175,9 @@ function bottom() {
   $("jump-bottom").hidden = true;
 }
 function resizeDraft() {
-  $("draft").style.height = "auto";
-  $("draft").style.height = Math.min(160, $("draft").scrollHeight) + "px";
+  const draft = $("draft");
+  draft.style.height = "auto";
+  if (draft.value) draft.style.height = draft.scrollHeight + "px";
 }
 
 function render() {
@@ -183,6 +187,7 @@ function render() {
   if (changed) {
     chatMedia.reset();
     mentions.close();
+    closeAttachmentMenu();
     conversationKey = key;
     $("send-mode").value = "queue";
     $("draft").value = drafts.get(key) || "";
@@ -281,6 +286,10 @@ function renderWelcome() {
   const empty = !(c?.messages?.length || c?.pending?.length || c?.busy);
   $("welcome").hidden = !empty;
   if (!empty) return;
+  if (!c && client) {
+    $("welcome").innerHTML = '<h2>已连接</h2><p>从列表选择对话，或在设置中管理已授权的模型连接。</p>';
+    return;
+  }
   if (!c) {
     if (!$("welcome").querySelector("[data-agent-directory]"))
       $("welcome").innerHTML = `<div class="welcome-emblem">${icon("chat")}</div><h2>选择 Agent</h2><p>选择伙伴使用的引擎，也可以用 Echo 离线试聊。</p><div data-agent-directory></div>`;
@@ -394,6 +403,7 @@ function renderMessages(changed) {
   }
 }
 function waitingForUser(c) {
+  if (c.waiting_approval) return "等待桌面确认";
   if (!c.approvals?.length) return "";
   return c.approvals.some((a) => a.request.kind === "question") ? "等待你回答" : "等待工具审批";
 }
@@ -639,6 +649,13 @@ function openRoom(r) {
   };
 }
 async function openSettings(preferred, fromPicker = false) {
+  if (client) {
+    const providers = await action({kind:"providers"});
+    openDialog("模型提供商", '<form><div id="paired-providers"></div></form>');
+    const root = $("paired-providers");
+    bindProviderSettings(root,root.closest("form"),providers,{icon,update: provider => mutate({kind:"update-provider",provider})});
+    return;
+  }
   const generation = dialogGeneration;
   const settings = await action({ kind: "settings" });
   if (generation !== dialogGeneration) return;
@@ -1030,9 +1047,10 @@ $("stop").onclick = run(async () => {
   const c = state.conversation;
   if (c) await mutate({ kind: "stop", ...scope(c) });
 });
-$("attach").onclick = run(async () => {
+async function addAttachments(source) {
   const key = conversationKey;
-  const images = await bridge("PickAttachments");
+  const images = await (source ? bridge("PickAttachments", source) : bridge("PickAttachments"));
+  if (!images.length) return;
   const existing = imageDrafts.get(key) || [];
   if (existing.length + images.length > 4)
     throw new Error("每条消息最多添加 4 个附件");
@@ -1040,6 +1058,11 @@ $("attach").onclick = run(async () => {
     throw new Error("每条消息的附件合计上限为 12 MiB");
   imageDrafts.set(key, [...existing, ...images]);
   if (key === conversationKey) renderComposer();
+}
+const closeAttachmentMenu = bindAttachmentMenu({
+  button: $("attach"), menu: $("attachment-menu"), draft: $("draft"),
+  enabled: window.Capacitor?.getPlatform?.() === "ios",
+  pick: run(addAttachments),
 });
 $("attachments").onclick = (e) => {
   const el = e.target.closest("[data-remove-image]");
@@ -1081,7 +1104,7 @@ $("details").onclick = () => {
   renderInspector();
 };
 const toolsUI = createToolsUI({ bridge, openDialog, field, dialogActions, getBots: () => state.bots || [], notify, run });
-const remoteUI = createRemoteUI({ bridge, openDialog, field, dialogActions, getBots: () => state.bots || [], notify, run });
+const remoteUI = createRemoteUI({ bridge, openDialog, field, dialogActions, getRooms: () => state.rooms || [], getBots: () => state.bots || [], notify, run });
 const teamUI = createTeamUI({ bridge, openDialog, field, dialogActions, notify, run, refresh, getRooms: () => state.rooms || [] });
 const voiceUI = createVoiceUI({
   bridge, openDialog, field, dialogActions, notify, run,
@@ -1327,6 +1350,7 @@ $("theme").onclick = () => {
 media.addEventListener("change", applyTheme);
 applyTheme();
 document.addEventListener("keydown", (e) => {
+  if (client) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
     openSearch();
@@ -1344,7 +1368,7 @@ document.addEventListener("keydown", (e) => {
 // Load recovery state after registering the invalidation listener. Refreshes
 // are coalesced and serialized so a late response cannot replace newer state.
 if (window.mygo) window.mygo.on("desktop:changed", scheduleRefresh);
-refresh().catch((err) => {
+(client ? client.then(module => module.startClient(refresh)) : refresh()).catch((err) => {
   render();
   $("status").hidden = false;
   $("status").textContent = err.message;

@@ -4,8 +4,18 @@ import (
 	"errors"
 	"net/http"
 
+	"bqbot/internal/harness"
 	"bqbot/internal/remote"
 )
+
+type remoteBackend struct {
+	*Client
+	harness *harness.Harness
+}
+
+func (b remoteBackend) ConversationSnapshot(id string, room bool) (harness.Update, error) {
+	return b.harness.ConversationSnapshot(id, room)
+}
 
 func (s *Server) remoteRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/remote", func(w http.ResponseWriter, r *http.Request) {
@@ -15,11 +25,15 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 		if s.remote != nil {
 			state = s.remote.State()
 		}
+		if !state.Enabled {
+			state.LANOrigins = remote.LANOrigins()
+		}
 		result(w, state, nil)
 	})
 	mux.HandleFunc("POST /v1/remote/enable", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Origin string `json:"origin"`
+			Proxy  bool   `json:"proxy"`
 		}
 		if !decode(w, r, &req) {
 			return
@@ -36,7 +50,7 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 			fail(w, invalid("disable the current gateway first"))
 			return
 		}
-		g, err := remote.Listen(NewClient(s.URL, s.Token), "127.0.0.1:8801", req.Origin)
+		g, err := remote.ListenOrigin(remoteBackend{NewClient(s.URL, s.Token), s.h}, req.Origin, req.Proxy, s.h.Store.RemoteTLSDir())
 		if err != nil {
 			fail(w, invalid(err.Error()))
 			return
@@ -59,9 +73,7 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 		result(w, struct{}{}, err)
 	})
 	mux.HandleFunc("POST /v1/remote/pair", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			BotIDs []string `json:"bot_ids"`
-		}
+		var req remote.PairOptions
 		if !decode(w, r, &req) {
 			return
 		}
@@ -71,7 +83,7 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 			fail(w, invalid("remote access is disabled"))
 			return
 		}
-		code, err := s.remote.PairCode(req.BotIDs)
+		code, err := s.remote.PairDevice(req)
 		result(w, map[string]string{"code": code}, err)
 	})
 	mux.HandleFunc("POST /v1/remote/revoke", func(w http.ResponseWriter, r *http.Request) {
@@ -92,14 +104,22 @@ func (c *Client) RemoteState() (v remote.State, err error) {
 	return
 }
 func (c *Client) EnableRemote(origin string) (v remote.State, err error) {
-	err = c.do("POST", "/v1/remote/enable", map[string]string{"origin": origin}, &v)
+	return c.EnableRemoteAccess(origin, false)
+}
+
+// EnableRemoteAccess optionally forces loopback forwarding for an existing HTTPS proxy.
+func (c *Client) EnableRemoteAccess(origin string, proxy bool) (v remote.State, err error) {
+	err = c.do("POST", "/v1/remote/enable", map[string]any{"origin": origin, "proxy": proxy}, &v)
 	return
 }
 func (c *Client) DisableRemote() error { return c.do("POST", "/v1/remote/disable", struct{}{}, nil) }
 func (c *Client) RevokeRemote() error  { return c.do("POST", "/v1/remote/revoke", struct{}{}, nil) }
 func (c *Client) PairRemote(ids []string) (string, error) {
+	return c.PairDevice(remote.PairOptions{BotIDs: ids})
+}
+func (c *Client) PairDevice(options remote.PairOptions) (string, error) {
 	var v map[string]string
-	err := c.do("POST", "/v1/remote/pair", map[string]any{"bot_ids": ids}, &v)
+	err := c.do("POST", "/v1/remote/pair", options, &v)
 	if err == nil && v["code"] == "" {
 		err = errors.New("missing pairing code")
 	}

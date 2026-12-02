@@ -1,0 +1,23 @@
+{
+  "name": "bqbot-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "assets": "node prepare.mjs",
+    "sync": "npm run assets && cap sync",
+    "ios": "cap open ios",
+    "android": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.3.7",
+    "@capacitor/core": "8.3.7",
+    "@capacitor/filesystem": "8.1.6",
+    "@capacitor/ios": "8.3.7",
+    "@capacitor/keyboard": "8.0.6",
+    "@capacitor/share": "8.0.3",
+    "@capawesome/capacitor-file-picker": "8.1.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.3.7"
+  }
+}

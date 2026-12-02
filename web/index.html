@@ -2,7 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
@@ -13,8 +13,15 @@
     <script type="module" src="./app.js"></script>
   </head>
   <body>
+    <section id="client-pair" hidden><form id="client-form">
+      <span class="brand-mark" aria-hidden="true">bq</span><h1>连接到 bqbot</h1>
+      <p>在桌面「设置 → 远程访问」中选择伙伴或群聊，生成设备配对码。</p>
+      <label id="client-server-field" hidden>HTTPS 服务地址<input id="client-server" type="url" placeholder="https://chat.example.com" autocapitalize="none" spellcheck="false"></label>
+      <label>配对码<input id="client-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{10}" maxlength="10" required></label>
+      <p id="client-error" role="alert"></p><button type="submit" class="primary">连接</button>
+    </form></section>
     <div class="workspace">
-      <aside class="sidebar" aria-label="工作空间导航">
+      <button id="client-shade" aria-label="关闭导航"></button><aside class="sidebar" aria-label="工作空间导航">
         <div class="window-space" aria-hidden="true"></div>
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">bq</span><span>bqbot</span>
@@ -47,7 +54,7 @@
           </button>
         </div>
         <div class="sidebar-bottom">
-          <button id="settings" class="footer-button">
+          <button id="client-logout" class="footer-button">断开设备</button><button id="settings" class="footer-button">
             <span data-icon="settings"></span>设置</button
           ><button class="icon-button" id="theme" aria-label="切换主题">
             <span data-icon="sun"></span>
@@ -59,7 +66,7 @@
       </aside>
       <main class="main-panel">
         <header class="topbar">
-          <div class="breadcrumb">
+          <button id="client-nav" class="icon-button" aria-label="打开对话列表"><span data-icon="panel"></span></button><div class="breadcrumb">
             <span data-icon="grid"></span><span>工作空间</span
             ><span class="slash">/</span
             ><strong id="breadcrumb">开始对话</strong>
@@ -116,7 +123,7 @@
                   aria-label="消息"
                   aria-controls="mention-members"
                   aria-autocomplete="list"
-                  rows="2"
+                  rows="1"
                   placeholder="写下你的想法，让我们一起完成。"
                 ></textarea>
                 <div class="composer-toolbar">
@@ -128,8 +135,14 @@
                       aria-label="添加图片或文件"
                       title="添加图片或文件"
                     >
-                      <span data-icon="attachment"></span></button
-                    ><span class="composer-divider" aria-hidden="true"></span
+                      <span data-icon="attachment"></span><span data-icon="plus"></span></button
+                    >
+                    <div id="attachment-menu" role="group" aria-label="添加附件" hidden>
+                      <button type="button" data-source="files"><span data-icon="file"></span>文件</button>
+                      <button type="button" data-source="camera"><span data-icon="camera"></span>相机</button>
+                      <button type="button" data-source="album"><span data-icon="image"></span>相册</button>
+                    </div>
+                    <span class="composer-divider" aria-hidden="true"></span
                     ><button type="button" class="icon-button composer-icon" id="dictate" aria-label="语音听写" title="语音听写">
                       <span data-icon="mic"></span></button
                     ><button type="button" class="icon-button composer-icon" id="voice-call" aria-label="开始或结束语音通话" title="开始或结束语音通话">

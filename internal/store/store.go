@@ -83,6 +83,9 @@ type Store struct {
 	legacyProviderKey func(string) ([]byte, error)
 }
 
+// RemoteTLSDir holds the private credentials for the paired LAN gateway.
+func (s *Store) RemoteTLSDir() string { return filepath.Join(s.dir, "remote-tls") }
+
 // DefaultDir is $BQBOT_HOME, or ~/.bqbot.
 func DefaultDir() (string, error) {
 	if d := os.Getenv("BQBOT_HOME"); d != "" {

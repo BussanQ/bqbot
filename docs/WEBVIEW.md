@@ -2,6 +2,8 @@
 
 桌面入口使用 MyGo v0.7.1 的系统 WebView：macOS 上为 WKWebView。前端资源通过 Go `embed` 打包，由 `mygo.SetFrontend` 提供，不需要 Node 开发服务器、网络字体或 CDN。`go run .` 和 `go build -o build/bqbot .` 即可运行和构建；`bqbot serve` 与 `bqbot mcp` 入口不变。
 
+浏览器、iOS 和 Android 共用本目录的聊天与模型设置页面，由配对网关提供接口。连接和构建方法见[多端访问指南](REMOTE.md)。
+
 ## 文件与数据流
 
 - `web/index.html`：页面骨架、语义标签和内容安全策略。
