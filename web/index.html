@@ -15,7 +15,7 @@
   <body>
     <section id="client-pair" hidden><form id="client-form">
       <span class="brand-mark" aria-hidden="true">bq</span><h1>连接到 bqbot</h1>
-      <p>在桌面「设置 → 远程访问」中选择伙伴或群聊，生成设备配对码。</p>
+      <p>在桌面「设置 → 远程访问」生成配对码。连接手机时，点「配对手机」即可访问整个聊天工作区。</p>
       <label id="client-server-field" hidden>HTTPS 服务地址<input id="client-server" type="url" placeholder="https://chat.example.com" autocapitalize="none" spellcheck="false"></label>
       <label>配对码<input id="client-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{10}" maxlength="10" required></label>
       <p id="client-error" role="alert"></p><button type="submit" class="primary">连接</button>
@@ -103,9 +103,6 @@
                 </div>
               </div>
             </div>
-            <button class="jump-bottom" id="jump-bottom" hidden>
-              <span data-icon="down"></span>回到最新消息
-            </button>
             <div class="composer-area" id="composer-area">
               <div class="turn-inbox">
                 <div id="approvals"></div>
@@ -154,6 +151,9 @@
                     </button>
                   </div>
                   <div class="composer-actions">
+                    <button type="button" class="jump-bottom" id="jump-bottom" aria-label="回到最新消息" title="回到最新消息" hidden>
+                      <span data-icon="down"></span><span class="jump-label">回到最新消息</span>
+                    </button>
                     <select id="send-mode" aria-label="忙碌时的发送方式">
                       <option value="queue">加入队列</option>
                       <option value="steer">追加指令</option>

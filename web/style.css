@@ -1372,7 +1372,7 @@ kbd {
 .actual-size .viewer-stage img { max-width: none; max-height: none; margin: auto; }
 .jump-bottom {
   position: absolute;
-  bottom: 190px;
+  bottom: calc(100% + 8px);
   left: 50%;
   transform: translateX(-50%);
   background: var(--card);
@@ -2186,8 +2186,9 @@ input[type=checkbox] { accent-color: var(--accent); }
 [data-client] .workspace { height: 100dvh; padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
 [data-client] .window-space { min-height: 16px; height: 16px; }
 [data-client] #client-logout { display: inline-flex; }
-[data-client] :is(#search,#new-bot,#new-room,#show-hidden,#details,#model,#dictate,#voice-call,#voice-stop,#computer-panel,#send-mode,.composer-divider,[data-menu],[data-speak-message],.local-status,.composer-hint,#settings-nav),
+[data-client] :is(#search,#new-bot,#show-hidden,#details,#model,#dictate,#voice-call,#voice-stop,#computer-panel,#send-mode,.composer-divider,[data-menu],[data-speak-message],.local-status,.composer-hint,#settings-nav),
 [data-client]:not([data-providers]) :is(#settings,[data-repair-agent]),
+[data-client]:not([data-workspace]) #new-room,
 [data-client]:not([data-threads]) #new-thread { display: none !important; }
 [data-client] .composer-area { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 @media (max-width: 700px) {
@@ -2209,6 +2210,21 @@ input[type=checkbox] { accent-color: var(--accent); }
 }
 
 @media (max-width: 700px), (pointer: coarse) {
+  [data-client] .jump-bottom {
+    position: static;
+    transform: none;
+    width: 44px;
+    height: 44px;
+    flex: none;
+    justify-content: center;
+    background: transparent;
+    color: var(--muted);
+    box-shadow: none;
+    border: 0;
+    padding: 0;
+  }
+  [data-client] .jump-bottom svg { width: 18px; height: 18px; }
+  [data-client] .jump-label { display: none; }
   [data-client] .composer-area { padding: 6px 18px max(10px, env(safe-area-inset-bottom)); }
   [data-client] .composer {
     display: grid;

@@ -65,3 +65,12 @@ func TestReadInputLimits(t *testing.T) {
 		t.Fatal("oversized input accepted")
 	}
 }
+
+func TestWebPairRejectsScopeFlags(t *testing.T) {
+	for _, args := range [][]string{{"--bot", "one"}, {"--room", "team"}, {"--threads"}, {"--providers"}} {
+		var out, stderr bytes.Buffer
+		if code := webCommand(append([]string{"pair"}, args...), nil, &out, &stderr); code != 2 || out.Len() != 0 {
+			t.Errorf("pair %v: expected usage error without a code", args)
+		}
+	}
+}

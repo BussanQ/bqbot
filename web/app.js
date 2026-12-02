@@ -163,16 +163,31 @@ async function mutate(payload) {
   await refresh();
   return result;
 }
-function nearBottom() {
-  const el = $("message-scroll");
-  return el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+const messageScroll = $("message-scroll");
+function nearBottom(viewportHeight = messageScroll.clientHeight) {
+  return messageScroll.scrollHeight - messageScroll.scrollTop - viewportHeight < 90;
+}
+const jumpButton = $("jump-bottom");
+const compactComposer = matchMedia("(max-width: 700px), (pointer: coarse)");
+let jumpHideTimer;
+function hideJumpButton() {
+  clearTimeout(jumpHideTimer);
+  jumpButton.hidden = true;
+}
+function updateJumpButton() {
+  clearTimeout(jumpHideTimer);
+  jumpButton.hidden = nearBottom();
+  if (!jumpButton.hidden && client && compactComposer.matches) {
+    jumpHideTimer = setTimeout(() => {
+      if (!jumpButton.matches(":focus-visible")) hideJumpButton();
+    }, 1800);
+  }
 }
 function bottom() {
-  const el = $("message-scroll");
   const c = state.conversation;
-  el.scrollTop =
-    c?.messages?.length || c?.pending?.length || c?.busy ? el.scrollHeight : 0;
-  $("jump-bottom").hidden = true;
+  messageScroll.scrollTop =
+    c?.messages?.length || c?.pending?.length || c?.busy ? messageScroll.scrollHeight : 0;
+  hideJumpButton();
 }
 function resizeDraft() {
   const draft = $("draft");
@@ -623,7 +638,7 @@ function openRoom(r) {
           ["auto", "由决策模型选择"],
         ],
       },
-    )}</div><p class="form-help">@ 一位或多位伙伴时，仅被点名的伙伴参与回复。未点名时，全体伙伴自行决定是否发言。</p>${field("共享指令", "instructions", original.instructions, { textarea: true })}${field("工作目录", "work_dir", original.work_dir, { placeholder: "可选，使用本机绝对路径" })}${dialogActions(r ? "保存更改" : "创建空间")}</form>`,
+    )}</div><p class="form-help">@ 一位或多位伙伴时，仅被点名的伙伴参与回复。未点名时，全体伙伴自行决定是否发言。</p>${field("共享指令", "instructions", original.instructions, { textarea: true })}${client ? "" : field("工作目录", "work_dir", original.work_dir, { placeholder: "可选，使用本机绝对路径" })}${dialogActions(r ? "保存更改" : "创建空间")}</form>`,
     (data) => {
       if (!data.has("members")) throw new Error("请至少选择一位伙伴");
       return mutate({
@@ -1104,7 +1119,7 @@ $("details").onclick = () => {
   renderInspector();
 };
 const toolsUI = createToolsUI({ bridge, openDialog, field, dialogActions, getBots: () => state.bots || [], notify, run });
-const remoteUI = createRemoteUI({ bridge, openDialog, field, dialogActions, getRooms: () => state.rooms || [], getBots: () => state.bots || [], notify, run });
+const remoteUI = createRemoteUI({ bridge, openDialog, field, dialogActions, notify, run });
 const teamUI = createTeamUI({ bridge, openDialog, field, dialogActions, notify, run, refresh, getRooms: () => state.rooms || [] });
 const voiceUI = createVoiceUI({
   bridge, openDialog, field, dialogActions, notify, run,
@@ -1324,11 +1339,26 @@ $("approvals").onclick = run(async (e) => {
     button.disabled = false;
   }
 });
-$("message-scroll").addEventListener(
-  "scroll",
-  () => ($("jump-bottom").hidden = nearBottom()),
-);
-$("jump-bottom").onclick = bottom;
+messageScroll.addEventListener("scroll", updateJumpButton, { passive: true });
+if (client) {
+  $("draft").addEventListener("focus", () => {
+    if (compactComposer.matches) bottom();
+  });
+  let previousHeight = messageScroll.clientHeight;
+  new ResizeObserver(() => {
+    const height = messageScroll.clientHeight;
+    // The keyboard and multiline composer reduce the visible list height.
+    // Check the old bottom edge before the resize is mistaken for a scroll up.
+    if (compactComposer.matches && height > 0 && height < previousHeight && nearBottom(previousHeight)) {
+      bottom();
+    }
+    previousHeight = height;
+  }).observe(messageScroll);
+}
+jumpButton.onclick = bottom;
+jumpButton.addEventListener("blur", () => {
+  if (client && compactComposer.matches) hideJumpButton();
+});
 let theme;
 try {
   theme = localStorage.getItem("bqbot-theme");

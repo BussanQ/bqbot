@@ -1,23 +1,19 @@
 package webgo
 
 import (
-	"bqbot/internal/remote"
 	"encoding/json"
 	"errors"
-	"github.com/egoist/mygo"
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/egoist/mygo"
 )
 
 type RemoteAction struct {
-	Kind      string   `json:"kind"`
-	Origin    string   `json:"origin"`
-	Proxy     bool     `json:"proxy,omitempty"`
-	BotIDs    []string `json:"bot_ids"`
-	RoomIDs   []string `json:"room_ids,omitempty"`
-	Threads   bool     `json:"threads,omitempty"`
-	Providers bool     `json:"providers,omitempty"`
+	Kind   string `json:"kind"`
+	Origin string `json:"origin"`
+	Proxy  bool   `json:"proxy,omitempty"`
 }
 
 func (d *Desktop) Remote(r RemoteAction) (json.RawMessage, error) {
@@ -56,9 +52,9 @@ func (d *Desktop) Remote(r RemoteAction) (json.RawMessage, error) {
 		}
 	case "disable":
 		err = api.DisableRemote()
-	case "pair":
+	case "pair-workspace":
 		var code string
-		code, err = api.PairDevice(remote.PairOptions{BotIDs: r.BotIDs, RoomIDs: r.RoomIDs, Threads: r.Threads, Providers: r.Providers})
+		code, err = api.PairDevice()
 		v = map[string]string{"code": code}
 	case "revoke":
 		err = api.RevokeRemote()

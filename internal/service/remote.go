@@ -73,7 +73,7 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 		result(w, struct{}{}, err)
 	})
 	mux.HandleFunc("POST /v1/remote/pair", func(w http.ResponseWriter, r *http.Request) {
-		var req remote.PairOptions
+		var req struct{}
 		if !decode(w, r, &req) {
 			return
 		}
@@ -83,7 +83,7 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 			fail(w, invalid("remote access is disabled"))
 			return
 		}
-		code, err := s.remote.PairDevice(req)
+		code, err := s.remote.PairCode()
 		result(w, map[string]string{"code": code}, err)
 	})
 	mux.HandleFunc("POST /v1/remote/revoke", func(w http.ResponseWriter, r *http.Request) {
@@ -114,12 +114,9 @@ func (c *Client) EnableRemoteAccess(origin string, proxy bool) (v remote.State, 
 }
 func (c *Client) DisableRemote() error { return c.do("POST", "/v1/remote/disable", struct{}{}, nil) }
 func (c *Client) RevokeRemote() error  { return c.do("POST", "/v1/remote/revoke", struct{}{}, nil) }
-func (c *Client) PairRemote(ids []string) (string, error) {
-	return c.PairDevice(remote.PairOptions{BotIDs: ids})
-}
-func (c *Client) PairDevice(options remote.PairOptions) (string, error) {
+func (c *Client) PairDevice() (string, error) {
 	var v map[string]string
-	err := c.do("POST", "/v1/remote/pair", options, &v)
+	err := c.do("POST", "/v1/remote/pair", struct{}{}, &v)
 	if err == nil && v["code"] == "" {
 		err = errors.New("missing pairing code")
 	}

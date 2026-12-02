@@ -35,14 +35,14 @@ func request(g *Gateway, method, path, body string, cookie *http.Cookie) *httpte
 	g.ServeHTTP(w, r)
 	return w
 }
-func TestPairScopeAndRevocation(t *testing.T) {
+func TestPairWorkspaceAndRevocation(t *testing.T) {
 	backend := &fakeBackend{}
 	g, err := Listen(backend, "127.0.0.1:0", "https://chat.example")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer g.Close()
-	code, err := g.PairCode([]string{"one"})
+	code, err := g.PairCode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,11 +58,11 @@ func TestPairScopeAndRevocation(t *testing.T) {
 		t.Fatal("code reused", got)
 	}
 	bots := request(g, "GET", "/bots", "", cookie)
-	if bots.Code != 200 || strings.Contains(bots.Body.String(), "private") || strings.Contains(bots.Body.String(), "Two") {
+	if bots.Code != 200 || strings.Contains(bots.Body.String(), "private") || !strings.Contains(bots.Body.String(), "Two") {
 		t.Fatal(bots.Body.String())
 	}
-	if got := request(g, "POST", "/send", `{"bot":"two","text":"hello"}`, cookie).Code; got != 403 {
-		t.Fatal("scope escaped", got)
+	if got := request(g, "POST", "/send", `{"bot":"missing","text":"hello"}`, cookie).Code; got != 403 {
+		t.Fatal("unknown bot accepted", got)
 	}
 	if got := request(g, "POST", "/send", `{"bot":"one","text":"hello"}`, cookie).Code; got != 202 || backend.sent != "one" {
 		t.Fatal(got)
@@ -91,17 +91,14 @@ func TestPairLimitsAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer g.Close()
-	if _, err := g.PairCode([]string{"missing"}); err == nil {
-		t.Fatal("unknown bot")
-	}
-	code, _ := g.PairCode([]string{"one"})
+	code, _ := g.PairCode()
 	for range 5 {
 		request(g, "POST", "/pair", `{"code":"wrong"}`, nil)
 	}
 	if got := request(g, "POST", "/pair", `{"code":"`+code+`"}`, nil).Code; got != 401 {
 		t.Fatal("attempt limit", got)
 	}
-	code, _ = g.PairCode([]string{"one"})
+	code, _ = g.PairCode()
 	g.expires = time.Now().Add(-time.Second)
 	if got := request(g, "POST", "/pair", `{"code":"`+code+`"}`, nil).Code; got != 401 {
 		t.Fatal("expired code", got)

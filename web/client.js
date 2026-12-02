@@ -1,4 +1,4 @@
-// Browser and Capacitor clients share the same scoped API and conversation UI.
+// Browser and Capacitor clients share the same paired workspace API and conversation UI.
 const native = !!window.Capacitor?.isNativePlatform?.();
 const $ = (id) => document.getElementById(id);
 const empty = () => ({ bots: [], rooms: [], engines: [], threads: {}, unread: {}, conversation: null });
@@ -116,6 +116,7 @@ async function state() {
   }
   document.documentElement.toggleAttribute("data-providers", directory.providers);
   document.documentElement.toggleAttribute("data-threads", directory.can_create);
+  document.documentElement.toggleAttribute("data-workspace", !!directory.workspace);
   return { ...empty(), ...directory, selected: choice?.bot || "", conversation: c };
 }
 async function action(v) {
@@ -136,6 +137,18 @@ async function action(v) {
     }
     case "stop":
       return request("/api/stop?" + new URLSearchParams(target(v.scope, v.id)), {});
+    case "save-room": {
+      const { name, members, lead_id, reply_mode, instructions } = v.room;
+      const room = await request("/api/rooms", {
+        name: name.trim() || members.map(id => directory.bots.find(bot => bot.id === id)?.name || id).join("、"),
+        members, lead_id, reply_mode, instructions,
+      });
+      directoryAt = 0;
+      selected = target("room", room.id);
+      document.documentElement.removeAttribute("data-nav-open");
+      generation++;
+      return room;
+    }
     case "create-thread": {
       const bot = v.bot_id || v.id || selected?.bot;
       const thread = await request("/api/threads", { bot, title: v.text });

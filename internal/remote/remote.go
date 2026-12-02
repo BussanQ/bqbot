@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,22 +31,8 @@ type Backend interface {
 	Transcript(string) ([]store.Message, error)
 	Send(string, string, []driver.Attachment, string) (store.Message, error)
 }
-type PairOptions struct {
-	BotIDs    []string `json:"bot_ids"`
-	RoomIDs   []string `json:"room_ids,omitempty"`
-	Threads   bool     `json:"threads,omitempty"`
-	Providers bool     `json:"providers,omitempty"`
-}
-type session struct {
-	rooms     map[string]bool
-	threads   bool
-	providers bool
-	expires   time.Time
-	bots      map[string]bool
-}
 
-// Gateway serves shared clients using device-scoped sessions. The local service
-// token and tool approval endpoints stay on the host.
+// Gateway serves paired clients. The local service token stays on the host.
 type Gateway struct {
 	mu              sync.Mutex
 	backend         Backend
@@ -56,8 +43,7 @@ type Gateway struct {
 	code            [32]byte
 	expires         time.Time
 	attempts        int
-	grant           session
-	sessions        map[[32]byte]session
+	sessions        map[[32]byte]time.Time
 }
 type State struct {
 	Enabled         bool     `json:"enabled"`
@@ -92,7 +78,7 @@ func parseOrigin(origin string) (*url.URL, error) {
 }
 
 func serveGateway(backend Backend, origin string, ln net.Listener, config *tls.Config, certificatePath string) *Gateway {
-	g := &Gateway{backend: backend, origin: origin, address: ln.Addr().String(), certificatePath: certificatePath, sessions: map[[32]byte]session{}}
+	g := &Gateway{backend: backend, origin: origin, address: ln.Addr().String(), certificatePath: certificatePath, sessions: map[[32]byte]time.Time{}}
 	g.server = &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	if config != nil {
 		g.server.TLSConfig = config
@@ -106,61 +92,22 @@ func (g *Gateway) Close() error { g.Revoke(); return g.server.Close() }
 func (g *Gateway) Revoke() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.sessions = map[[32]byte]session{}
+	g.sessions = map[[32]byte]time.Time{}
 	g.expires = time.Time{}
-	g.grant = session{}
 }
 func (g *Gateway) State() State {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for key, s := range g.sessions {
-		if time.Now().After(s.expires) {
+	for key, expires := range g.sessions {
+		if time.Now().After(expires) {
 			delete(g.sessions, key)
 		}
 	}
 	return State{Enabled: true, Origin: g.origin, Address: g.address, Devices: len(g.sessions), CertificatePath: g.certificatePath}
 }
 
-// PairCode creates a five-minute, one-use code scoped to existing bots.
-func (g *Gateway) PairCode(ids []string) (string, error) {
-	return g.PairDevice(PairOptions{BotIDs: ids})
-}
-
-func (g *Gateway) PairDevice(options PairOptions) (string, error) {
-	ids := options.BotIDs
-	bots, err := g.backend.Bots()
-	if err != nil {
-		return "", err
-	}
-	allowed := map[string]bool{}
-	for _, id := range ids {
-		for _, b := range bots {
-			if b.ID == id {
-				allowed[id] = true
-			}
-		}
-	}
-	rooms := map[string]bool{}
-	if len(options.RoomIDs) > 0 {
-		backend, ok := g.backend.(chatBackend)
-		if !ok {
-			return "", errors.New("room access unavailable")
-		}
-		list, err := backend.Rooms()
-		if err != nil {
-			return "", err
-		}
-		for _, id := range options.RoomIDs {
-			for _, room := range list {
-				if room.ID == id {
-					rooms[id] = true
-				}
-			}
-		}
-	}
-	if len(rooms) != len(options.RoomIDs) || (len(ids)+len(rooms) == 0 && !options.Providers) || len(allowed) != len(ids) {
-		return "", errors.New("select distinct existing bots for this device")
-	}
+// PairCode creates a five-minute, single-use code for the chat workspace.
+func (g *Gateway) PairCode() (string, error) {
 	n, err := rand.Int(rand.Reader, big.NewInt(9000000000))
 	if err != nil {
 		return "", err
@@ -171,9 +118,14 @@ func (g *Gateway) PairDevice(options PairOptions) (string, error) {
 	g.code = sha256.Sum256([]byte(code))
 	g.expires = time.Now().Add(5 * time.Minute)
 	g.attempts = 0
-	g.grant = session{bots: allowed, rooms: rooms, threads: options.Threads, providers: options.Providers}
 	return code, nil
 }
+
+func hasBot(b Backend, id string) (bool, error) {
+	bots, err := b.Bots()
+	return slices.ContainsFunc(bots, func(bot store.Bot) bool { return bot.ID == id }), err
+}
+
 func respond(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -247,8 +199,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	key := sha256.Sum256([]byte(token))
 	g.mu.Lock()
-	s, ok := g.sessions[key]
-	if time.Now().After(s.expires) {
+	expires, ok := g.sessions[key]
+	if time.Now().After(expires) {
 		delete(g.sessions, key)
 		ok = false
 	}
@@ -258,7 +210,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
-		g.chatAPI(w, r, s)
+		g.chatAPI(w, r)
 		return
 	}
 	switch {
@@ -276,14 +228,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		out := []map[string]string{}
 		for _, b := range bots {
-			if s.bots[b.ID] {
-				out = append(out, map[string]string{"id": b.ID, "name": b.Name})
-			}
+			out = append(out, map[string]string{"id": b.ID, "name": b.Name})
 		}
 		respond(w, 200, out)
 	case r.Method == "GET" && r.URL.Path == "/transcript":
 		id := r.URL.Query().Get("bot")
-		if !s.bots[id] {
+		allowed, err := hasBot(g.backend, id)
+		if err != nil {
+			reject(w, 502)
+			return
+		}
+		if !allowed {
 			reject(w, 403)
 			return
 		}
@@ -308,7 +263,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &req) {
 			return
 		}
-		if !s.bots[req.Bot] {
+		allowed, err := hasBot(g.backend, req.Bot)
+		if err != nil {
+			reject(w, 502)
+			return
+		}
+		if !allowed {
 			reject(w, 403)
 			return
 		}
@@ -352,10 +312,7 @@ func (g *Gateway) pair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := hex.EncodeToString(secret[:])
-	grant := g.grant
-	grant.expires = time.Now().Add(24 * time.Hour)
-	g.sessions[sha256.Sum256([]byte(token))] = grant
-	g.grant = session{}
+	g.sessions[sha256.Sum256([]byte(token))] = time.Now().Add(24 * time.Hour)
 	g.expires = time.Time{}
 	http.SetCookie(w, &http.Cookie{Name: "bqbot_device", Value: token, Path: "/", MaxAge: 86400, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 	if req.Native {

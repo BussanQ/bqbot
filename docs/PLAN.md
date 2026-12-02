@@ -113,7 +113,7 @@
 - [x] 团队 Markdown / YAML 导入、预览与部门导出；仅导出分享字段，导入 routine 默认暂停，Bot 使用 Ask；预设团队。
 - [x] `bqbot team apply/export/presets`、`bqbot run --json --export`、独立线程、明确退出码与超时取消。
 - [x] `bqbot control` 受限 stdio MCP，不开放审批、删除、凭据。
-- [x] 远程浏览器聊天、短时单次配对码、设备 Bot 范围与撤销，供 Tailscale / HTTPS 反向代理转发。
+- [x] 远程浏览器聊天、短时单次配对码、工作区配对与设备撤销，供 Tailscale / HTTPS 反向代理转发。
 - [ ] 实际手机与 Tailscale 环境验收；自由文本中手写的秘密仍须分享前审阅。
 
 ### 阶段 8：发布（打包与发布流程已实现）

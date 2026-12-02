@@ -14,6 +14,7 @@ import (
 type chatBackend interface {
 	Backend
 	Rooms() ([]store.Room, error)
+	SaveRoom(store.Room) error
 	Threads(string) ([]store.Thread, error)
 	CreateThread(string, string) (store.Thread, error)
 	SubmitChat(string, string, harness.ChatInput) (store.Message, error)
@@ -25,6 +26,7 @@ type chatBackend interface {
 }
 
 type chatDirectory struct {
+	Workspace bool                      `json:"workspace,omitempty"`
 	Members   map[string]string         `json:"member_names,omitempty"`
 	Bots      []store.Bot               `json:"bots"`
 	Rooms     []store.Room              `json:"rooms"`
@@ -33,63 +35,53 @@ type chatDirectory struct {
 	CanCreate bool                      `json:"can_create"`
 }
 
-func (s session) directory(b chatBackend) (chatDirectory, error) {
-	d := chatDirectory{Bots: []store.Bot{}, Rooms: []store.Room{}, Threads: map[string][]store.Thread{}, Providers: s.providers, CanCreate: s.threads}
+func directory(b chatBackend) (chatDirectory, error) {
+	d := chatDirectory{Workspace: true, Bots: []store.Bot{}, Rooms: []store.Room{}, Threads: map[string][]store.Thread{}, Providers: true, CanCreate: true}
 	bots, err := b.Bots()
 	if err != nil {
 		return d, err
 	}
 	for _, bot := range bots {
-		if !s.bots[bot.ID] {
-			continue
-		}
 		d.Bots = append(d.Bots, store.Bot{ID: bot.ID, Name: bot.Name, Avatar: bot.Avatar, Engine: bot.Engine, Model: bot.Model, Primary: bot.Primary})
-		if s.threads {
-			list, err := b.Threads(bot.ID)
-			if err != nil {
-				return d, err
-			}
-			for _, t := range list {
-				if t.RoomID == "" && t.AskerID == "" {
-					d.Threads[bot.ID] = append(d.Threads[bot.ID], store.Thread{ID: t.ID, BotID: bot.ID, Title: t.Title, Closed: t.Closed})
-				}
-			}
-		}
-	}
-	if len(s.rooms) > 0 {
-		d.Members = map[string]string{}
-		rooms, err := b.Rooms()
+		list, err := b.Threads(bot.ID)
 		if err != nil {
 			return d, err
 		}
-		for _, room := range rooms {
-			if s.rooms[room.ID] {
-				for _, bot := range bots {
-					if slices.Contains(room.Members, bot.ID) {
-						d.Members[bot.ID] = bot.Name
-					}
-				}
-				d.Rooms = append(d.Rooms, store.Room{ID: room.ID, Name: room.Name, Members: room.Members, LeadID: room.LeadID, ReplyMode: room.ReplyMode})
+		for _, t := range list {
+			if t.RoomID == "" && t.AskerID == "" {
+				d.Threads[bot.ID] = append(d.Threads[bot.ID], store.Thread{ID: t.ID, BotID: bot.ID, Title: t.Title, Closed: t.Closed})
 			}
 		}
+	}
+	d.Members = map[string]string{}
+	rooms, err := b.Rooms()
+	if err != nil {
+		return d, err
+	}
+	for _, room := range rooms {
+		for _, bot := range bots {
+			if slices.Contains(room.Members, bot.ID) {
+				d.Members[bot.ID] = bot.Name
+			}
+		}
+		d.Rooms = append(d.Rooms, store.Room{ID: room.ID, Name: room.Name, Members: room.Members, LeadID: room.LeadID, ReplyMode: room.ReplyMode})
 	}
 	return d, nil
 }
 
-// Check membership on every request, including sends to a captured conversation.
-func (s session) permits(b chatBackend, scope, id, bot string) (bool, error) {
+// Resolve the room or the partner’s own chat thread on every request.
+func hasConversation(b chatBackend, scope, id, bot string) (bool, error) {
 	switch scope {
 	case "room":
-		return s.rooms[id], nil
+		rooms, err := b.Rooms()
+		return slices.ContainsFunc(rooms, func(room store.Room) bool { return room.ID == id }), err
 	case "thread":
-		if !s.bots[bot] {
-			return false, nil
+		allowed, err := hasBot(b, bot)
+		if err != nil || !allowed {
+			return false, err
 		}
 		if id == bot {
 			return true, nil
-		}
-		if !s.threads {
-			return false, nil
 		}
 		threads, err := b.Threads(bot)
 		return slices.ContainsFunc(threads, func(t store.Thread) bool { return t.ID == id && t.BotID == bot && t.AskerID == "" && t.RoomID == "" }), err
@@ -139,7 +131,7 @@ func conversation(b chatBackend, scope, id, bot string) (chatView, error) {
 	return c, nil
 }
 
-func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request, s session) {
+func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request) {
 	b, ok := g.backend.(chatBackend)
 	if !ok {
 		reject(w, 503)
@@ -149,12 +141,8 @@ func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request, s session) {
 	var err error
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/api/directory":
-		result, err = s.directory(b)
+		result, err = directory(b)
 	case r.URL.Path == "/api/providers" && (r.Method == "GET" || r.Method == "POST"):
-		if !s.providers {
-			reject(w, 403)
-			return
-		}
 		if r.Method == "GET" {
 			result, err = b.Providers()
 		} else {
@@ -164,6 +152,20 @@ func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request, s session) {
 			}
 			result, err = b.UpdateProvider(in)
 		}
+	case r.Method == "POST" && r.URL.Path == "/api/rooms":
+		var in struct {
+			Name         string   `json:"name"`
+			Members      []string `json:"members"`
+			LeadID       string   `json:"lead_id"`
+			ReplyMode    string   `json:"reply_mode"`
+			Instructions string   `json:"instructions"`
+		}
+		if !decodeLimit(w, r, &in, 256<<10) {
+			return
+		}
+		room := store.Room{ID: store.NewID(), Name: in.Name, Members: in.Members, LeadID: in.LeadID, ReplyMode: in.ReplyMode, Instructions: in.Instructions}
+		err = b.SaveRoom(room)
+		result = map[string]string{"id": room.ID}
 	case r.Method == "POST" && r.URL.Path == "/api/threads":
 		var in struct {
 			Bot   string `json:"bot"`
@@ -172,7 +174,12 @@ func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request, s session) {
 		if !decode(w, r, &in) {
 			return
 		}
-		if !s.threads || !s.bots[in.Bot] {
+		allowed, e := hasBot(b, in.Bot)
+		if e != nil {
+			reject(w, 502)
+			return
+		}
+		if !allowed {
 			reject(w, 403)
 			return
 		}
@@ -182,7 +189,7 @@ func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request, s session) {
 	case (r.Method == "GET" && r.URL.Path == "/api/conversation") || (r.Method == "POST" && (r.URL.Path == "/api/messages" || r.URL.Path == "/api/stop")):
 		q := r.URL.Query()
 		scope, id, bot := q.Get("scope"), q.Get("id"), q.Get("bot")
-		allowed, e := s.permits(b, scope, id, bot)
+		allowed, e := hasConversation(b, scope, id, bot)
 		if e != nil {
 			reject(w, 502)
 			return

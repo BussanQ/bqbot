@@ -9,12 +9,11 @@ import (
 
 func TestRemoteManagementLifecycle(t *testing.T) {
 	server, client, _ := newTestService(t, nil)
-	bot := mustSave(t, client, "remote-bot")
 	state, err := client.RemoteState()
 	if err != nil || state.Enabled {
 		t.Fatal(state, err)
 	}
-	_, err = client.PairRemote([]string{bot.ID})
+	_, err = client.PairDevice()
 	statusIs(t, err, http.StatusBadRequest)
 	_, err = client.EnableRemote("http://insecure.example")
 	statusIs(t, err, http.StatusBadRequest)
@@ -29,7 +28,12 @@ func TestRemoteManagementLifecycle(t *testing.T) {
 	if err != nil || !state.Enabled || state.Origin != "https://chat.example" {
 		t.Fatal(state, err)
 	}
-	code, err := client.PairRemote([]string{bot.ID})
+	for _, old := range []map[string]any{
+		{"bot_ids": []string{"one"}}, {"room_ids": []string{"team"}}, {"threads": true}, {"providers": true},
+	} {
+		statusIs(t, client.do("POST", "/v1/remote/pair", old, nil), http.StatusBadRequest)
+	}
+	code, err := client.PairDevice()
 	if err != nil || len(code) != 10 {
 		t.Fatal("pairing failed", err)
 	}

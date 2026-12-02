@@ -87,7 +87,7 @@ func TestLANGatewayHTTPS(t *testing.T) {
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Fatal(res.StatusCode)
 	}
-	code, err := g.PairCode([]string{"one"})
+	code, err := g.PairCode()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,7 +16,7 @@ import (
 	"bqbot/web"
 )
 
-func TestPairedClientsShareScopedChat(t *testing.T) {
+func TestPairedClientsShareWorkspace(t *testing.T) {
 	server, api, _ := newTestService(t, &driver.Echo{})
 	allowed := mustSave(t, api, "allowed")
 	other := mustSave(t, api, "other")
@@ -63,9 +63,9 @@ func TestPairedClientsShareScopedChat(t *testing.T) {
 		t.Fatal("different entry module")
 	}
 	call("GET", "/api/directory", nil, 401)
-	pair := func(options remote.PairOptions, native bool) {
+	pair := func(native bool) {
 		t.Helper()
-		code, err := g.PairDevice(options)
+		code, err := g.PairCode()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -85,16 +85,16 @@ func TestPairedClientsShareScopedChat(t *testing.T) {
 			}
 		}
 	}
-	pair(remote.PairOptions{BotIDs: []string{allowed.ID}}, false)
+	pair(false)
 	dir := call("GET", "/api/directory", nil, 200).Body.String()
-	if strings.Contains(dir, other.ID) || strings.Contains(dir, room.Name) {
-		t.Fatal("unpaired directory entries")
+	for _, want := range []string{allowed.ID, other.ID, thread.ID, room.Name} {
+		if !strings.Contains(dir, want) {
+			t.Fatalf("missing %q from browser directory", want)
+		}
 	}
-	call("GET", "/api/providers", nil, 403)
-	call("POST", "/api/threads", map[string]string{"bot": allowed.ID, "title": "new"}, 403)
-	call("GET", "/api/conversation?scope=room&id=team", nil, 403)
+	call("GET", "/api/providers", nil, 200)
 	call("POST", "/api/messages?scope=thread&id="+allowed.ID+"&bot="+allowed.ID, map[string]string{"text": "shared history"}, 200)
-	pair(remote.PairOptions{BotIDs: []string{allowed.ID}, RoomIDs: []string{room.ID}, Threads: true, Providers: true}, true)
+	pair(true)
 	got := call("GET", "/api/conversation?scope=thread&id="+allowed.ID+"&bot="+allowed.ID, nil, 200)
 	if !strings.Contains(got.Body.String(), "shared history") {
 		t.Fatal("native client did not see the browser message")
@@ -115,6 +115,30 @@ func TestPairedClientsShareScopedChat(t *testing.T) {
 	if !strings.Contains(histogram.Body.String(), "note.md") || histogram.Header().Get("ETag") == "" {
 		t.Fatal("missing file or revision")
 	}
+
+	future := mustSave(t, api, "future")
+	roomResult := call("POST", "/api/rooms", map[string]any{"name": "Future room", "members": []string{future.ID}, "lead_id": future.ID}, 200)
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(roomResult.Body.Bytes(), &created); err != nil || created.ID == "" {
+		t.Fatal("room was not created", err)
+	}
+	dir = call("GET", "/api/directory", nil, 200).Body.String()
+	for _, want := range []string{allowed.ID, other.ID, thread.ID, room.ID, future.ID, created.ID, `"workspace":true`, `"providers":true`, `"can_create":true`} {
+		if !strings.Contains(dir, want) {
+			t.Fatalf("missing %q from workspace directory", want)
+		}
+	}
+	call("GET", "/api/providers", nil, 200)
+	call("GET", "/api/conversation?scope=thread&id="+thread.ID+"&bot="+other.ID, nil, 200)
+	call("GET", "/api/conversation?scope=thread&id="+thread.ID+"&bot="+future.ID, nil, 403)
+	call("GET", "/api/conversation?scope=thread&id="+thread.ID+"&bot="+thread.ID, nil, 403)
+	call("GET", "/api/conversation?scope=room&id=missing", nil, 403)
+	call("GET", "/api/conversation?scope=room&id="+created.ID, nil, 200)
+	call("POST", "/api/threads", map[string]string{"bot": future.ID, "title": "Future thread"}, 200)
+	call("POST", "/api/messages?scope=thread&id="+future.ID+"&bot="+future.ID, map[string]string{"text": "workspace hello"}, 200)
+	call("GET", "/v1/remote", nil, 404)
 
 	g.Revoke()
 	call("GET", "/api/directory", nil, 401)
