@@ -4,6 +4,21 @@ import { bindDesktopInput, desktopPoint } from "./desktop-input.js";
 import { bindBrowserFields, watchWorkspace, workspaceControls, workspaceCommand, showWorkspaceResult } from "./workspace.js";
 import { escapeHTML as esc } from "./markdown.js";
 
+const computerTypes = {
+  host: "本机桌面",
+  "local-workspace": "本机 Docker 工作区",
+  workspace: "已有 Linux 工作区（Workspace Bridge）",
+  vm: "已有虚拟机（Cua MCP）",
+};
+
+function computerType(config) {
+  return config.managed ? "local-workspace" : config.provider || "host";
+}
+
+function computerTypeLabel(config) {
+  return computerTypes[computerType(config)] || config.provider;
+}
+
 // The panel owns its preview or video lease; remote credentials stay in Go.
 export function createComputerUI({ bridge, openDialog, field, dialogActions, getBots, getConversation, notify, run }) {
   const call = (kind, extra = {}) => bridge("Computer", { kind, ...extra });
@@ -20,7 +35,7 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
     shutdown();
     const items = await call("computers") || [];
     const bots = getBots();
-    openDialog("伙伴的电脑", `<p class="form-help">选择这台电脑即可使用内置控制，也可连接 Workspace Bridge 或 VM。电脑默认关闭，伙伴操作仍遵循工具审批。</p><button type="button" class="secondary" data-host>本机驱动与系统权限</button><div class="tool-list">${bots.map((b) => { const c = items.find((v) => v.bot_id === b.id); return `<div class="tool-item"><div><strong>${esc(b.name)}</strong><p class="form-help">${c ? `${esc(c.provider)} · ${c.enabled ? "启用" : "关闭"}` : "尚未配置"}</p></div><button type="button" class="secondary" data-config="${esc(b.id)}">配置</button>${c?.enabled ? `<button type="button" class="secondary" data-preview="${esc(b.id)}">打开电脑</button>` : ""}</div>`; }).join("") || '<p class="form-help">先创建一位伙伴。</p>'}</div>`);
+    openDialog("伙伴的电脑", `<p class="form-help">为每位伙伴选择要操作的桌面。电脑默认关闭，启用后操作仍遵循工具审批。</p><button type="button" class="secondary" data-host>本机驱动与系统权限</button><div class="tool-list">${bots.map((b) => { const c = items.find((v) => v.bot_id === b.id); return `<div class="tool-item"><div><strong>${esc(b.name)}</strong><p class="form-help">${c ? `${esc(computerTypeLabel(c))} · ${c.enabled ? "启用" : "关闭"}` : "尚未配置"}</p></div><button type="button" class="secondary" data-config="${esc(b.id)}">配置</button>${c?.enabled ? `<button type="button" class="secondary" data-preview="${esc(b.id)}">打开电脑</button>` : ""}</div>`; }).join("") || '<p class="form-help">先创建一位伙伴。</p>'}</div>`);
     body().onclick = run(async (e) => {
       if (e.target.closest("[data-host]")) await host();
       const config = e.target.closest("[data-config]"), preview = e.target.closest("[data-preview]");
@@ -53,7 +68,7 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
   async function edit(c) {
     shutdown();
     const legacy = c.provider === "host" && !!c.url;
-    openDialog("电脑连接", `<form>${field("类型", "provider", c.managed ? "local-workspace" : c.provider || "host", { select: [["host", "这台电脑（内置）"], ["local-workspace", "Linux 工作区（本机 Docker）"], ["workspace", "已有工作区（远程 Bridge）"], ["vm", "本地 / 远程 VM（Cua MCP）"]] })}${legacy ? '<label class="check-label" data-legacy><input type="checkbox" name="builtin">将旧本机 HTTP 连接改为内置驱动</label>' : ""}<div data-connection>${field("连接地址", "url", c.url || "")}${field("凭据环境变量名", "token_env", c.token_env || "")}</div><label class="check-label"><input type="checkbox" name="enabled" ${c.enabled ? "checked" : ""}>启用此电脑</label><label class="check-label" data-consent><input type="checkbox" name="host_consent" ${c.host_consent ? "checked" : ""}>允许访问这台电脑的屏幕及输入设备</label><p class="form-help" data-host-help>内置本机控制需要系统授权；保存后可在“本机驱动与系统权限”中授权并启动。伙伴操作仍遵循工具审批。</p><p class="form-help" data-local-help>启用后自动创建或启动此伙伴的 Docker 容器。首次构建镜像可能需要几分钟。关闭会停止容器并保留文件。</p><p class="form-help" data-remote-help>Workspace Bridge 填服务根地址和令牌环境变量名。VM 填 Cua 的 HTTP MCP 地址。</p>${deployHelp}${dialogActions("保存电脑")}</form>`, async (data) => {
+    openDialog("电脑连接", `<form>${field("桌面类型", "provider", computerType(c), { select: Object.entries(computerTypes) })}${legacy ? '<label class="check-label" data-legacy><input type="checkbox" name="builtin">将旧本机 HTTP 连接改为内置驱动</label>' : ""}<div data-connection>${field("连接地址", "url", c.url || "")}${field("凭据环境变量名", "token_env", c.token_env || "")}</div><label class="check-label"><input type="checkbox" name="enabled" ${c.enabled ? "checked" : ""}>启用此电脑</label><label class="check-label" data-consent><input type="checkbox" name="host_consent" ${c.host_consent ? "checked" : ""}>允许访问这台电脑的屏幕及输入设备</label><p class="form-help" data-host-help>控制运行 bqbot 的 Mac 当前桌面。保存后，在「本机驱动与系统权限」中授权并启动驱动。</p><p class="form-help" data-local-help>bqbot 会在本机用 Docker 为这位伙伴创建独立的 Linux 桌面。首次构建镜像可能需要几分钟。关闭会停止容器并保留文件。</p><p class="form-help" data-remote-help></p>${deployHelp}${dialogActions("保存电脑")}</form>`, async (data) => {
       const selected = data.get("provider"), managed = selected === "local-workspace";
       const provider = managed ? "workspace" : selected, builtin = provider === "host" && (!legacy || data.has("builtin"));
       const submitForm = body().querySelector("form");
@@ -87,7 +102,11 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
       form.elements.token_env.placeholder = provider === "workspace" ? "BQBOT_WORKSPACE_TOKEN" : "";
       root.querySelector("[data-consent]").hidden = provider !== "host";
       root.querySelector("[data-host-help]").hidden = !builtin;
-      root.querySelector("[data-remote-help]").hidden = builtin || managed;
+      const connectionHelp = root.querySelector("[data-remote-help]");
+      connectionHelp.hidden = builtin || managed;
+      if (provider === "workspace") connectionHelp.textContent = "连接已部署在本机或服务器上的 Linux 工作区。填写 Workspace Bridge 根地址和令牌环境变量名。";
+      else if (provider === "vm") connectionHelp.textContent = "先启动本地或远程虚拟机，再填写其 Cua Driver 提供的 HTTP MCP 地址。";
+      else if (legacy && !builtin) connectionHelp.textContent = "使用本机已有的 Cua HTTP MCP 地址连接当前桌面。";
       if (legacy) root.querySelector("[data-legacy]").hidden = provider !== "host";
     };
     form.onchange = update;
@@ -96,7 +115,7 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
   async function panel(c, ready = false, takeover = null) {
     shutdown(); const current = generation;
     if (c.managed && !ready) {
-      openDialog("Linux 工作区", '<p class="form-help" data-starting>正在启动伙伴的 Docker 容器…</p>');
+      openDialog(computerTypeLabel(c), '<p class="form-help" data-starting>正在启动伙伴的 Docker 容器…</p>');
       const progress = body().querySelector("[data-starting]");
       try {
         await call("start-workspace", { bot_id: c.bot_id });
@@ -248,10 +267,9 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
     if (workspace) startVideo(!!takeover);
     await poll();
   }
-  const providers = { host: "这台电脑", workspace: "Linux 工作区", vm: "VM" };
   async function summary(botId) {
     const c = (await call("computers") || []).find((v) => v.bot_id === botId);
-    return c ? `${providers[c.provider] || c.provider} · ${c.enabled ? "已启用" : "已关闭"}` : "尚未配置";
+    return c ? `${computerTypeLabel(c)} · ${c.enabled ? "已启用" : "已关闭"}` : "尚未配置";
   }
   async function configure(botId) {
     const items = await call("computers") || [];

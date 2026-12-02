@@ -24,7 +24,7 @@ function setup(items = [], status = {}) {
       submit = onSubmit;
       form.elements.builtin = { checked: false };
     },
-    field: (_, name, value) => { fields.set(name, value); form.elements[name] = { value }; return ""; },
+    field: (_, name, value, options) => { fields.set(name, value); form.elements[name] = { value, options }; return ""; },
     dialogActions: () => "", getBots: () => [{ id: "bot", name: "伙伴" }],
     notify: () => {}, run: (fn) => fn,
   });
@@ -35,6 +35,24 @@ function setup(items = [], status = {}) {
   return { ui, calls, fields, form, nodes, click, get html() { return html; },
     save: (values) => submit(new Map(Object.entries(values))) };
 }
+
+test("computer settings and partner summaries identify the same four desktop types", async () => {
+  for (const [provider, managed, selected, label] of [
+    ["host", false, "host", "本机桌面"],
+    ["workspace", true, "local-workspace", "本机 Docker 工作区"],
+    ["workspace", false, "workspace", "已有 Linux 工作区（Workspace Bridge）"],
+    ["vm", false, "vm", "已有虚拟机（Cua MCP）"],
+  ]) {
+    const env = setup([{ bot_id: "bot", provider, managed, enabled: true }]);
+    await env.ui.home();
+    assert.ok(env.html.includes(label));
+    assert.equal(await env.ui.summary("bot"), label + " · 已启用");
+    await env.ui.configure("bot");
+    const field = env.form.elements.provider;
+    assert.equal(field.value, selected);
+    assert.equal(new Map(field.options.select).get(field.value), label);
+  }
+});
 
 test("new local computer hides connection credentials and saves explicit consent", async () => {
   const env = setup();

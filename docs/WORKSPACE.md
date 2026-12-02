@@ -10,7 +10,7 @@ bqbot 沿用现有对话记忆、转交和工具审批。内置伙伴还会读�
 
 ## 从桌面启动本机工作区
 
-启动 Docker Desktop 或 Docker Engine，在伙伴的「电脑连接」中选择「Linux 工作区（本机 Docker）」，勾选「启用此电脑」并保存。应用会为该伙伴创建容器，自动分配本机端口和 Bridge 凭据，等桌面就绪后打开画面。首次缺少镜像时，安装包会使用随附的构建资源生成镜像，需要联网下载 Linux 软件包。源码开发可先运行 `python3 -I scripts/prepare-workspace.py` 准备这些资源。
+启动 Docker Desktop 或 Docker Engine，在伙伴的「电脑连接」中选择「本机 Docker 工作区」，勾选「启用此电脑」并保存。应用会为该伙伴创建容器，自动分配本机端口和 Bridge 凭据，等桌面就绪后打开画面。首次缺少镜像时，安装包会使用随附的构建资源生成镜像，需要联网下载 Linux 软件包。源码开发可先运行 `python3 -I scripts/prepare-workspace.py` 准备这些资源。
 
 取消启用并保存可停止容器。再次启用会复用该伙伴的容器、浏览器配置和文件。模型服务配置只用于聊天推理，手动查看桌面无需模型密钥。
 
@@ -27,7 +27,7 @@ go run .
 
 如果本机已有 `bqbot-workspace:local` 镜像，可以直接用 `docker compose -p bqbot-desktop -f workspace/compose.yaml up --no-build --pull never -d` 启动。
 
-在 bqbot 对话输入区点电脑图标，选择「已有工作区（远程 Bridge）」。地址填 `http://127.0.0.1:18443`，凭据环境变量名填 `BQBOT_WORKSPACE_TOKEN`，勾选「启用此电脑」后保存。再次点电脑图标即可观看实时画面。内置 bqbot 和已有 CLI 伙伴可以调用工作区工具。OpenAI 兼容 API 和 Echo 伙伴也可以供用户打开电脑面板。
+在 bqbot 对话输入区点电脑图标，选择「已有 Linux 工作区（Workspace Bridge）」。地址填 `http://127.0.0.1:18443`，凭据环境变量名填 `BQBOT_WORKSPACE_TOKEN`，勾选「启用此电脑」后保存。再次点电脑图标即可观看实时画面。内置 bqbot 和已有 CLI 伙伴可以调用工作区工具。OpenAI 兼容 API 和 Echo 伙伴也可以供用户打开电脑面板。
 
 Xvnc 提供一台 1280×800 Linux 桌面。顶部的应用菜单可以启动程序，底部 Dock 提供显示桌面、浏览器、文件管理器和终端。Chromium 的配置与桌面的 `/home/agent/workspace` 分别存放在 Compose 命名卷中。运行 `docker compose -p bqbot-desktop -f workspace/compose.yaml down` 停止实例并保留数据。使用相同项目名重新启动会继续使用这两个卷。为另一位伙伴建立独立桌面时，使用不同的项目名、令牌、Bridge 和媒体端口。跨架构构建客户端可通过 `TARGETARCH=arm64` 或 `TARGETARCH=amd64` 选择工作区所在机器的架构。
 
@@ -56,7 +56,7 @@ Xvnc 提供一台 1280×800 Linux 桌面。顶部的应用菜单可以启动程�
 
 ## 远程部署
 
-在「电脑连接」选择「已有工作区（远程 Bridge）」，展开「部署到自己的 VPS」可以复制仓库对应的 Compose 配置。设置 VPS 对客户端可达的 IPv4 地址，把 HTTPS 反向代理指向宿主机回环的 TCP 18443，并映射及放行媒体 UDP 端口。填写 Bridge 根地址和令牌环境变量名，启用后点击「保存并诊断」。也可在电脑面板的「截图与更多操作」内重新检测。
+在「电脑连接」选择「已有 Linux 工作区（Workspace Bridge）」，展开「部署到自己的 VPS」可以复制仓库对应的 Compose 配置。设置 VPS 对客户端可达的 IPv4 地址，把 HTTPS 反向代理指向宿主机回环的 TCP 18443，并映射及放行媒体 UDP 端口。填写 Bridge 根地址和令牌环境变量名，启用后点击「保存并诊断」。也可在电脑面板的「截图与更多操作」内重新检测。
 
 | 检测项 | 通过条件 | 失败时检查 |
 | --- | --- | --- |
