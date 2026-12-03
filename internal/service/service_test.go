@@ -60,7 +60,7 @@ func newTestService(t *testing.T, d driver.Driver) (*Server, *Client, *harness.H
 }
 func mustSave(t *testing.T, c *Client, id string) store.Bot {
 	t.Helper()
-	b := store.Bot{ID: id, Name: "Ada", Engine: "echo", ApprovalMode: "ask"}
+	b := store.Bot{ID: id, Name: "Ada", Engine: "echo"}
 	if err := c.SaveBot(b); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestHTTPCRUDSettingsAndValidation(t *testing.T) {
 		t.Fatalf("engines: %+v %v", engines, err)
 	}
 	for _, mutate := range []func(*store.Bot){
-		func(b *store.Bot) { b.ID = "../escape" }, func(b *store.Bot) { b.Engine = "unknown" }, func(b *store.Bot) { b.Model = "invalid\nmodel" }, func(b *store.Bot) { b.Effort = "invalid-effort" }, func(b *store.Bot) { b.ApprovalMode = "unsafe" },
+		func(b *store.Bot) { b.ID = "../escape" }, func(b *store.Bot) { b.Engine = "unknown" }, func(b *store.Bot) { b.Model = "invalid\nmodel" }, func(b *store.Bot) { b.Effort = "invalid-effort" },
 	} {
 		bad := b
 		mutate(&bad)
@@ -249,17 +249,17 @@ func TestLoopbackOnly(t *testing.T) {
 }
 
 func TestApprovalQueueStopOverHTTPAndSSE(t *testing.T) {
-	allowed := make(chan driver.ApprovalDecision, 1)
+	allowed := make(chan driver.InputReply, 1)
 	release := make(chan struct{})
 	started := make(chan string, 8)
 	d := &fakeDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
 		started <- in.Text
 		switch in.Text {
 		case "first":
-			if in.Approve == nil {
+			if in.RequestInput == nil {
 				return errors.New("missing approval callback")
 			}
-			decision, err := in.Approve(ctx, driver.ApprovalRequest{ID: "approval-1", Kind: "tool", Tool: "write", Input: json.RawMessage(`{"path":"file.txt"}`)})
+			decision, err := in.RequestInput(ctx, driver.InputRequest{ID: "question-1", Kind: "question", Question: "Which draft?"})
 			if err != nil {
 				return err
 			}
@@ -310,19 +310,19 @@ func TestApprovalQueueStopOverHTTPAndSSE(t *testing.T) {
 	if err != nil || queued.Text != "second" {
 		t.Fatalf("queued message: %+v %v", queued, err)
 	}
-	statusIs(t, c.Approve(b.ID, approvalID, driver.ApprovalDecision{Outcome: "invalid"}), 400)
-	if err = c.Approve(b.ID, approvalID, driver.ApprovalDecision{Outcome: "allow"}); err != nil {
+	statusIs(t, c.AnswerInput(b.ID, approvalID, driver.InputReply{Outcome: "invalid"}), 400)
+	if err = c.AnswerInput(b.ID, approvalID, driver.InputReply{Outcome: "answer", Answer: "first draft"}); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case decision := <-allowed:
-		if decision.Outcome != "allow" {
+		if decision.Outcome != "answer" {
 			t.Fatalf("decision: %+v", decision)
 		}
 	case <-ctx.Done():
 		t.Fatal("approval not delivered")
 	}
-	statusIs(t, c.Approve(b.ID, approvalID, driver.ApprovalDecision{Outcome: "allow"}), 409)
+	statusIs(t, c.AnswerInput(b.ID, approvalID, driver.InputReply{Outcome: "answer", Answer: "first draft"}), 409)
 	close(release)
 	for {
 		select {

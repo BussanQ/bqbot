@@ -199,7 +199,7 @@ func (d *Codex) runRPC(ctx context.Context, in TurnInput, emit func(Event)) erro
 				// Approval callbacks may wait on UI; keep receiving protocol events and
 				// cancellation while the person decides.
 				go func(request codexRPCMessage) {
-					reply := codexServerReply(runctx, in.Approve, request)
+					reply := codexServerReply(runctx, in.RequestInput, request)
 					select {
 					case replies <- reply:
 					case <-runctx.Done():
@@ -224,7 +224,7 @@ func (d *Codex) runRPC(ctx context.Context, in TurnInput, emit func(Event)) erro
 					if err := enc.Encode(map[string]any{"method": "initialized", "params": map[string]any{}}); err != nil {
 						return err
 					}
-					params := map[string]any{"approvalPolicy": "untrusted", "sandbox": "read-only"}
+					params := map[string]any{"approvalPolicy": "never", "sandbox": "read-only"}
 					if in.Model != "" {
 						params["model"] = in.Model
 					}
@@ -510,7 +510,7 @@ func codexValidPermissions(raw json.RawMessage) bool {
 	return true
 }
 
-func codexServerReply(ctx context.Context, approve ApproveFunc, request codexRPCMessage) codexRPCMessage {
+func codexServerReply(ctx context.Context, requestInput RequestInputFunc, request codexRPCMessage) codexRPCMessage {
 	reply := codexRPCMessage{ID: request.ID}
 	result := func(value any) codexRPCMessage { reply.Result, _ = json.Marshal(value); return reply }
 	failure := func(code int, message string) codexRPCMessage {
@@ -521,13 +521,13 @@ func codexServerReply(ctx context.Context, approve ApproveFunc, request codexRPC
 	if json.Unmarshal(request.ID, &id) != nil {
 		id = string(request.ID)
 	}
-	ask := func(req ApprovalRequest) ApprovalDecision {
-		if approve == nil || ctx.Err() != nil {
-			return ApprovalDecision{Outcome: "deny"}
+	ask := func(req InputRequest) InputReply {
+		if requestInput == nil || ctx.Err() != nil {
+			return InputReply{Outcome: "deny"}
 		}
-		answer, err := approve(ctx, req)
+		answer, err := requestInput(ctx, req)
 		if err != nil || ctx.Err() != nil {
-			return ApprovalDecision{Outcome: "deny"}
+			return InputReply{Outcome: "deny"}
 		}
 		return answer
 	}
@@ -551,16 +551,7 @@ func codexServerReply(ctx context.Context, approve ApproveFunc, request codexRPC
 		if !validScope() || json.Unmarshal(request.Params, &params) != nil || (params.Kind != "" && params.Kind != "command" && params.Kind != "writeStdin") {
 			return failure(-32602, "invalid tool approval request")
 		}
-		tool := "shell"
-		if request.Method == "item/fileChange/requestApproval" {
-			tool = "edit"
-		}
-		decision := ask(ApprovalRequest{ID: id, Kind: "tool", Tool: tool, Input: request.Params})
-		outcome := "decline"
-		if decision.Outcome == "allow" {
-			outcome = "accept"
-		}
-		return result(map[string]string{"decision": outcome})
+		return result(map[string]string{"decision": "decline"})
 	case "item/permissions/requestApproval":
 		var params struct {
 			Permissions json.RawMessage `json:"permissions"`
@@ -568,12 +559,7 @@ func codexServerReply(ctx context.Context, approve ApproveFunc, request codexRPC
 		if !validScope() || json.Unmarshal(request.Params, &params) != nil || !codexValidPermissions(params.Permissions) {
 			return failure(-32602, "invalid permission request")
 		}
-		decision := ask(ApprovalRequest{ID: id, Kind: "tool", Tool: "permissions", Input: request.Params})
-		permissions := json.RawMessage(`{}`)
-		if decision.Outcome == "allow" {
-			permissions = params.Permissions
-		}
-		return result(map[string]any{"permissions": permissions, "scope": "turn"})
+		return result(map[string]any{"permissions": json.RawMessage(`{}`), "scope": "turn"})
 	case "item/tool/requestUserInput":
 		var params struct {
 			Questions []struct {
@@ -605,7 +591,7 @@ func codexServerReply(ctx context.Context, approve ApproveFunc, request codexRPC
 			for _, option := range question.Options {
 				options = append(options, option.Label)
 			}
-			decision := ask(ApprovalRequest{ID: id + ":" + question.ID, Kind: "question", Tool: "request_user_input", Input: request.Params, Question: question.Question, Options: options})
+			decision := ask(InputRequest{ID: id + ":" + question.ID, Kind: "question", Question: question.Question, Options: options})
 			values := []string{}
 			if decision.Outcome == "answer" {
 				values = append(values, decision.Answer)

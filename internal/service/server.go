@@ -87,6 +87,10 @@ func Listen(h *harness.Harness, addr string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := h.Store.MigrateBotProfiles(); err != nil {
+		ln.Close()
+		return nil, err
+	}
 	if _, ok := h.Drivers["bqbot"]; ok {
 		if err := h.Store.EnsureDefaultAgent(); err != nil {
 			ln.Close()
@@ -212,7 +216,9 @@ func (s *Server) handler() http.Handler {
 		s.h.Stop(b.ID)
 		result(w, struct{}{}, nil)
 	}))
-	mux.HandleFunc("POST /v1/bots/{bot}/approvals/{approval}", s.withBot(s.approve))
+	mux.HandleFunc("POST /v1/bots/{bot}/inputs/{input}", s.withBot(s.answerInput))
+	// Older clients use this route to answer questions.
+	mux.HandleFunc("POST /v1/bots/{bot}/approvals/{input}", s.withBot(s.answerInput))
 	mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, r *http.Request) { v, e := s.h.Store.Settings(); result(w, v, e) })
 	mux.HandleFunc("PUT /v1/settings", s.saveSettings)
 	mux.HandleFunc("GET /v1/engines", s.engines)
@@ -332,11 +338,18 @@ func (s *Server) withBot(fn func(http.ResponseWriter, *http.Request, store.Bot))
 	}
 }
 
+// Old clients may send this retired field while saving a profile or model.
+type botProfileInput struct {
+	store.Bot
+	LegacyMode json.RawMessage `json:"approval_mode,omitempty"`
+}
+
 func (s *Server) saveBot(w http.ResponseWriter, r *http.Request) {
-	var b store.Bot
-	if !decode(w, r, &b) {
+	var in botProfileInput
+	if !decode(w, r, &in) {
 		return
 	}
+	b := in.Bot
 	settings, err := s.h.Store.EffectiveSettings()
 	if err == nil {
 		err = s.validateBot(b, settings)
@@ -369,25 +382,25 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, b store.Bot) {
 	v, err := s.h.SubmitThread(b.ID, req)
 	result(w, v, err)
 }
-func (s *Server) approve(w http.ResponseWriter, r *http.Request, b store.Bot) {
-	id := r.PathValue("approval")
+func (s *Server) answerInput(w http.ResponseWriter, r *http.Request, b store.Bot) {
+	id := r.PathValue("input")
 	if !safeText(id, 256) || id == "" {
-		fail(w, invalid("invalid approval ID"))
+		fail(w, invalid("invalid input request ID"))
 		return
 	}
-	var d driver.ApprovalDecision
+	var d driver.InputReply
 	if !decode(w, r, &d) {
 		return
 	}
-	if d.Outcome != "allow" && d.Outcome != "deny" && d.Outcome != "answer" {
-		fail(w, invalid("invalid approval outcome"))
+	if d.Outcome != "deny" && d.Outcome != "answer" {
+		fail(w, invalid("expected an answer or a dismissal"))
 		return
 	}
 	if len(d.Answer) > 1<<20 || (d.Outcome != "answer" && d.Answer != "") {
-		fail(w, invalid("invalid approval answer"))
+		fail(w, invalid("invalid answer"))
 		return
 	}
-	if err := s.h.Approve(b.ID, id, d); err != nil {
+	if err := s.h.AnswerInput(b.ID, id, d); err != nil {
 		fail(w, problem{http.StatusConflict, err.Error()})
 		return
 	}

@@ -83,7 +83,7 @@ func TestWorkspaceTakeoverFlow(t *testing.T) {
 				return nil
 			}})
 			b := rig.bot("Web", "test", "")
-			b.ApprovalMode = "full-auto"
+
 			if err := rig.st.SaveBot(b); err != nil {
 				t.Fatal(err)
 			}
@@ -95,15 +95,15 @@ func TestWorkspaceTakeoverFlow(t *testing.T) {
 				t.Fatal(err)
 			}
 			backend := receive(t, started)
-			var card *driver.ApprovalRequest
+			var card *driver.InputRequest
 			for card == nil {
 				card = receive(t, rig.ups).Approval
 			}
 			if card.Kind != "takeover" || card.Target != "tab-B" {
 				t.Fatal(card)
 			}
-			finish := driver.ApprovalDecision{Outcome: "answer", Answer: "done"}
-			if err := rig.h.Approve(b.ID, card.ID, finish); err == nil {
+			finish := driver.InputReply{Outcome: "answer", Answer: "done"}
+			if err := rig.h.AnswerInput(b.ID, card.ID, finish); err == nil {
 				t.Fatal("finished before opening")
 			}
 			if _, err := backend.CallExternal(context.Background(), "external_computer", json.RawMessage(`{"kind":"screenshot"}`)); err == nil {
@@ -123,11 +123,11 @@ func TestWorkspaceTakeoverFlow(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if err := rig.h.Approve(b.ID, card.ID, finish); err != nil {
+				if err := rig.h.AnswerInput(b.ID, card.ID, finish); err != nil {
 					t.Fatal(err)
 				}
 			case "deny":
-				if err := rig.h.Approve(b.ID, card.ID, driver.ApprovalDecision{Outcome: "deny"}); err != nil {
+				if err := rig.h.AnswerInput(b.ID, card.ID, driver.InputReply{Outcome: "deny"}); err != nil {
 					t.Fatal(err)
 				}
 			case "cancel":
@@ -225,7 +225,7 @@ func TestWorkspaceChatFilesRoundTrip(t *testing.T) {
 		return nil
 	}})
 	b := rig.bot("Web", "test", "")
-	b.ApprovalMode = "full-auto"
+
 	if err := rig.st.SaveBot(b); err != nil {
 		t.Fatal(err)
 	}

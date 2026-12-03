@@ -12,7 +12,6 @@ import (
 	"bqbot/internal/driver"
 	"bqbot/internal/harness"
 	"bqbot/internal/store"
-	"encoding/json"
 )
 
 // With BQ_FRAMES set, saves a chat with a handoff, tools and code, in the
@@ -53,7 +52,7 @@ func TestChatFrames(t *testing.T) {
 	}
 }
 
-// TestPhase2Frames renders the same approval and model controls exercised by UI tests.
+// TestPhase2Frames renders the same question and model controls exercised by UI tests.
 func TestPhase2Frames(t *testing.T) {
 	dir := os.Getenv("BQ_FRAMES")
 	if dir == "" {
@@ -61,13 +60,13 @@ func TestPhase2Frames(t *testing.T) {
 	}
 	for _, dark := range []bool{false, true} {
 		a, _ := testApp(t)
-		b := store.Bot{ID: store.NewID(), Name: "Ada", Engine: "claude", Model: "sonnet", Effort: "high", ApprovalMode: "ask"}
+		b := store.Bot{ID: store.NewID(), Name: "Ada", Engine: "claude", Model: "sonnet", Effort: "high"}
 		if err := testStore(a).SaveBot(b); err != nil {
 			t.Fatal(err)
 		}
 		a.bots, a.selected, a.engines = []store.Bot{b}, b.ID, []string{"claude", "codex", "echo"}
 		a.thread(b.ID).msgs = []store.Message{{ID: "u1", Role: "user", Text: "Update the README and ask me which branch to use.", At: time.Now()}}
-		a.fold(harness.Update{BotID: b.ID, Busy: true, Reply: &store.Message{ID: "r1", Role: "assistant", Text: "I’m ready to update the README. Please confirm this edit.", At: time.Now()}, Approval: &driver.ApprovalRequest{ID: "edit-1", Kind: "tool", Tool: "Edit", Input: json.RawMessage(`{"file_path":"README.md","old_string":"Phase 1","new_string":"Phase 2"}`)}})
+		a.fold(harness.Update{BotID: b.ID, Busy: true, Reply: &store.Message{ID: "r1", Role: "assistant", Text: "Which branch should the README describe?", At: time.Now()}, Approval: &driver.InputRequest{ID: "branch-1", Kind: "question", Question: "Which branch?", Options: []string{"main", "dev"}}})
 		tt := ui.NewTester(a.view, 1080, 760)
 		tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78})
 		tt.SetDark(dark)
@@ -76,7 +75,7 @@ func TestPhase2Frames(t *testing.T) {
 		if dark {
 			suffix = "dark"
 		}
-		for _, screen := range []string{"approval", "models"} {
+		for _, screen := range []string{"question", "models"} {
 			if screen == "models" {
 				a.openOptions(b)
 				tt.Frame()

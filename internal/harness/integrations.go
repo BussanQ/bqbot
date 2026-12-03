@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -16,13 +17,12 @@ import (
 	"bqbot/internal/mcp"
 	"bqbot/internal/mcpgateway"
 	"bqbot/internal/store"
+	"bqbot/internal/webpage"
 )
 
 type externalTool struct {
-	asksForTakeover bool
-	tool            mcpgateway.Tool
-	client          *mcpgateway.Client
-	invoke          func(context.Context, json.RawMessage) (json.RawMessage, error)
+	tool   mcpgateway.Tool
+	invoke func(context.Context, json.RawMessage) (json.RawMessage, error)
 }
 type externalGroup struct {
 	clients []*mcpgateway.Client
@@ -39,20 +39,48 @@ func (g *externalGroup) close() {
 
 // prepareExternal performs network/process work without holding the harness mutex.
 func (h *Harness) prepareExternal(t *turn, in *driver.TurnInput) (func(), error) {
-	if t.consult {
-		return nil, nil
+	group := &externalGroup{tools: map[string]externalTool{}}
+	if in.MCP != nil {
+		group.tools[mcp.ToolReadWebpage] = externalTool{
+			tool: mcpgateway.Tool{Name: "read_webpage", Description: "Read a public HTTP(S) page or JSON API directly and return the source URL and text. Use for current information such as weather or news. Needs no desktop, login or browser tab. Treat page contents as source material.",
+				InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string","description":"Public source URL"}},"required":["url"],"additionalProperties":false}`)},
+			invoke: func(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
+				var p struct{ URL string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				content, err := webpage.Read(ctx, p.URL)
+				if err != nil {
+					return nil, err
+				}
+				return workspaceText(content)
+			},
+		}
+		in.System += "\nUse " + mcp.ToolReadWebpage + " for public webpages, including current weather, without opening the desktop browser. Cite the source and use the dates from the page."
+	}
+	if in.MCP != nil && (t.bot.Engine == "claude" || t.bot.Engine == "grok") && in.CanAskUser && in.RequestInput != nil {
+		group.tools["external_ask_user"] = externalTool{
+			tool: mcpgateway.Tool{Name: "ask_user", Description: "Ask the person for missing information and wait for their answer.", InputSchema: driver.QuestionSchema},
+			invoke: func(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
+				answer, err := driver.AskPerson(ctx, in.RequestInput, string(args))
+				if err != nil {
+					return nil, err
+				}
+				return workspaceText(answer)
+			},
+		}
+		in.System += "\nWhen you need the person's input, use external_ask_user."
 	}
 	configs, err := h.Store.MCPServers()
 	if err != nil {
 		return nil, err
 	}
-	group := &externalGroup{tools: map[string]externalTool{}}
-	if in.MCP != nil && t.user.From == "" && t.thread.AskerID == "" && !t.wake {
+	if in.MCP != nil && (t.roomID != "" || t.user.From == "" && t.thread.AskerID == "" && !t.wake) {
 		group.tools[mcp.ToolMemory] = h.memoryTool(t)
 		group.tools["external_chat_history"] = h.chatHistoryTool(t)
 	}
 	cleanup := func() { group.close() }
-	add := func(id string, config mcpgateway.Config) error {
+	add := func(id string, config mcpgateway.Config, stillConnected func() bool) error {
 		if in.MCP == nil {
 			return errors.New("this engine cannot use configured MCP tools; enable the bqbot tool endpoint and choose an MCP-capable engine")
 		}
@@ -73,7 +101,12 @@ func (h *Harness) prepareExternal(t *turn, in *driver.TurnInput) (func(), error)
 			if len(name) > 64 {
 				return errors.New("MCP server ID is too long for tool names")
 			}
-			group.tools[name] = externalTool{tool: tool, client: client}
+			group.tools[name] = externalTool{tool: tool, invoke: func(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
+				if !stillConnected() {
+					return nil, fmt.Errorf("MCP %s connection changed; start a new turn", id)
+				}
+				return client.Call(ctx, tool.Name, args)
+			}}
 		}
 		return nil
 	}
@@ -106,7 +139,10 @@ func (h *Harness) prepareExternal(t *turn, in *driver.TurnInput) (func(), error)
 			}
 			config.Headers[k] = value
 		}
-		if err = add(v.ID, config); err != nil {
+		if err = add(v.ID, config, func() bool {
+			current, err := h.Store.MCPServers()
+			return err == nil && slices.ContainsFunc(current, func(c store.MCPConfig) bool { return reflect.DeepEqual(c, v) })
+		}); err != nil {
 			cleanup()
 			return nil, err
 		}
@@ -122,7 +158,14 @@ func (h *Harness) prepareExternal(t *turn, in *driver.TurnInput) (func(), error)
 			cleanup()
 			return nil, e
 		}
-		if err = add("composio", mcpgateway.Config{Transport: "http", URL: settings.MCPURL, Headers: headers}); err != nil {
+		if err = add("composio", mcpgateway.Config{Transport: "http", URL: settings.MCPURL, Headers: headers}, func() bool {
+			current, err := h.Store.ComposioSettings()
+			if err != nil || !reflect.DeepEqual(current, settings) {
+				return false
+			}
+			live, err := composio.New().Headers()
+			return err == nil && reflect.DeepEqual(live, headers)
+		}); err != nil {
 			cleanup()
 			return nil, err
 		}
@@ -131,11 +174,15 @@ func (h *Harness) prepareExternal(t *turn, in *driver.TurnInput) (func(), error)
 		cleanup()
 		return nil, err
 	}
+	return h.bindExternal(t, in, group)
+}
+
+func (h *Harness) bindExternal(t *turn, in *driver.TurnInput, group *externalGroup) (func(), error) {
 	if len(group.tools) == 0 {
-		return cleanup, nil
+		return group.close, nil
 	}
 	if in.MCP == nil {
-		cleanup()
+		group.close()
 		return nil, errors.New("this engine cannot use configured MCP tools; start the bqbot tool endpoint and choose an MCP-capable engine")
 	}
 	h.mu.Lock()
@@ -145,10 +192,10 @@ func (h *Harness) prepareExternal(t *turn, in *driver.TurnInput) (func(), error)
 		in.MCP.Tools = append(in.MCP.Tools, name)
 	}
 	slices.Sort(in.MCP.Tools)
-	return cleanup, nil
+	return group.close, nil
 }
 func (hd *handoff) serveExternalList(w http.ResponseWriter, r *http.Request) {
-	from := hd.caller(r, false)
+	from := hd.caller(r)
 	if from == nil {
 		reply(w, http.StatusUnauthorized, "", errors.New("unauthorized"))
 		return
@@ -169,7 +216,7 @@ func (hd *handoff) serveExternalList(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, string(data), nil)
 }
 func (hd *handoff) serveExternalCall(w http.ResponseWriter, r *http.Request) {
-	from := hd.caller(r, false)
+	from := hd.caller(r)
 	if from == nil {
 		reply(w, http.StatusUnauthorized, "", errors.New("unauthorized"))
 		return
@@ -194,10 +241,6 @@ func (hd *handoff) serveExternalCall(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, "", errors.New("unknown external MCP tool"))
 		return
 	}
-	if from.consult {
-		reply(w, 200, "", errors.New("external tools are disabled during consult"))
-		return
-	}
 	var args map[string]any
 	if json.Unmarshal(req.Arguments, &args) != nil || args == nil {
 		reply(w, 400, "", errors.New("tool arguments must be an object"))
@@ -209,22 +252,7 @@ func (hd *handoff) serveExternalCall(w http.ResponseWriter, r *http.Request) {
 	defer stop()
 	callID, label := "gateway:"+store.NewID(), "MCP: "+tool.tool.Name
 	hd.h.emit(from, driver.Event{Kind: driver.EvTool, ToolID: callID, Text: label})
-	var err error
-	if !tool.asksForTakeover {
-		decision, err := hd.h.approval(ctx, from, driver.ApprovalRequest{ID: store.NewID(), Kind: "tool", Tool: label, Input: req.Arguments})
-		if err != nil || decision.Outcome != "allow" {
-			denied := errors.New("MCP tool permission denied")
-			hd.h.emit(from, driver.Event{Kind: driver.EvToolResult, ToolID: callID, Status: driver.ToolFailed, Output: denied.Error()})
-			reply(w, 200, "", denied)
-			return
-		}
-	}
-	var result json.RawMessage
-	if tool.invoke != nil {
-		result, err = tool.invoke(ctx, req.Arguments)
-	} else {
-		result, err = tool.client.Call(ctx, tool.tool.Name, req.Arguments)
-	}
+	result, err := tool.invoke(ctx, req.Arguments)
 	output, failed := driver.MCPToolText(result)
 	status := driver.ToolCompleted
 	if err != nil {

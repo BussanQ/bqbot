@@ -10,7 +10,7 @@ import (
 	"bqbot/internal/mcp"
 )
 
-// Claude runs print-mode stream-json turns with a separate permission MCP server.
+// Claude runs print-mode stream-json turns with the current turn’s MCP tools.
 type Claude struct {
 	Bin string // "" is "claude"
 }
@@ -27,13 +27,7 @@ func (d *Claude) Binary() string {
 // Args returns the CLI arguments for a turn; the prompt goes on stdin.
 func (d *Claude) Args(in TurnInput) []string {
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
-	// Keep permission handling with the bridge even for automatic modes: the
-	// harness applies their policy. Never bypass permissions at the CLI level.
-	if in.ApprovalMCP == nil {
-		args = append(args, "--permission-mode", "dontAsk")
-	} else {
-		args = append(args, "--permission-mode", "manual", "--permission-prompt-tool", mcp.ApprovalToolName)
-	}
+	args = append(args, "--permission-mode", "dontAsk")
 	if in.Model != "" {
 		args = append(args, "--model", in.Model)
 	}
@@ -50,24 +44,14 @@ func (d *Claude) Args(in TurnInput) []string {
 		args = append(args, "--input-format", "stream-json")
 	}
 	servers := map[string]any{}
-	allowed := []string{}
-	for name, server := range map[string]*MCPServer{mcp.Server: in.MCP, mcp.ApprovalServer: in.ApprovalMCP} {
-		if server == nil {
-			continue
-		}
-		servers[name] = map[string]any{"type": "stdio", "command": server.Command, "args": server.Args}
-	}
-	if in.MCP != nil {
-		allowed = append(allowed, mcpToolNames(in.MCP)...)
-	}
-	if in.ApprovalMCP != nil {
-		allowed = append(allowed, mcp.ApprovalToolName)
+	allowed := []string{"WebSearch"}
+	if server := in.MCP; server != nil {
+		servers[mcp.Server] = map[string]any{"type": "stdio", "command": server.Command, "args": server.Args}
+		allowed = append(allowed, mcpToolNames(server)...)
 	}
 	cfg, _ := json.Marshal(map[string]any{"mcpServers": servers})
 	args = append(args, "--mcp-config", string(cfg), "--strict-mcp-config", "--setting-sources", "")
-	if len(allowed) > 0 {
-		args = append(args, "--allowedTools", strings.Join(allowed, ","))
-	}
+	args = append(args, "--allowedTools", strings.Join(allowed, ","))
 
 	return args
 }

@@ -317,7 +317,7 @@ func TestAsyncReceiptBeforeTargetAndWakeOriginalThread(t *testing.T) {
 	close(release)
 	waitJobs(t, r.h)
 	transcript, _ := r.st.ThreadTranscript(thread.ID)
-	if len(transcript) != 4 || !strings.Contains(transcript[3].Text, "target answer") {
+	if len(transcript) != 3 || !strings.Contains(transcript[2].Text, "target answer") {
 		t.Fatalf("wake %+v", transcript)
 	}
 	main, _ := r.st.Transcript(a.ID)
@@ -461,7 +461,7 @@ func TestAsyncFailureWakesOnce(t *testing.T) {
 	r.h.Send(a, "ask Bo fail")
 	waitJobs(t, r.h)
 	msgs, _ := r.st.Transcript(a.ID)
-	if len(msgs) != 4 || !strings.Contains(msgs[3].Text, "local failure") {
+	if len(msgs) != 3 || !strings.Contains(msgs[2].Text, "local failure") {
 		t.Fatalf("failure wake %+v", msgs)
 	}
 }
@@ -578,6 +578,9 @@ func TestRoomGrantScope(t *testing.T) {
 	grants := make(chan mcp.Grant, 1)
 	release := make(chan struct{})
 	r := newRig(t, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
+		if strings.HasPrefix(in.Text, "Handoff ") {
+			return nil
+		}
 		data, _ := os.ReadFile(in.MCP.Args[1])
 		var g mcp.Grant
 		json.Unmarshal(data, &g)
@@ -595,18 +598,18 @@ func TestRoomGrantScope(t *testing.T) {
 	outside := r.bot("Outside", "echo", "")
 	room := store.Room{ID: "room", Name: "Team", Members: []string{a.ID, b.ID, unmentioned.ID}, LeadID: a.ID, ReplyMode: "lead"}
 	r.h.SaveRoom(room)
-	r.h.SendRoom(room.ID, "@Ada @Bo discover", nil)
+	r.h.SendRoom(room.ID, "@Ada 问下 Cy", nil)
 	g := receive(t, grants)
 	client := &mcp.HTTPBackend{URL: g.URL, Token: g.Token}
 	targets, err := client.ListRoomTargets(context.Background())
-	if err != nil || !strings.Contains(targets, b.ID) || strings.Contains(targets, outside.ID) || strings.Contains(targets, unmentioned.ID) {
+	if err != nil || !strings.Contains(targets, b.ID) || strings.Contains(targets, outside.ID) || !strings.Contains(targets, unmentioned.ID) {
 		t.Fatalf("room targets %s %v", targets, err)
 	}
 	if _, err = client.AskBot(context.Background(), "Outside", "question"); err == nil {
 		t.Fatal("room grant delegated outside room")
 	}
-	if _, err = client.AskBot(context.Background(), "Cy", "question"); err == nil {
-		t.Fatal("room grant delegated to unmentioned member")
+	if _, err = client.AskBot(context.Background(), "Cy", "question"); err != nil {
+		t.Fatal("could not delegate to an unmentioned teammate", err)
 	}
 	threads, err := client.ListThreads(context.Background())
 	if err != nil || strings.Contains(threads, `"id":"`+a.ID+`"`) {
@@ -614,6 +617,68 @@ func TestRoomGrantScope(t *testing.T) {
 	}
 	close(release)
 	waitJobs(t, r.h)
+}
+
+func TestRoomMentionDelegatesByNameAndReturnsToolResult(t *testing.T) {
+	const original = "@bqbot 问下aa，今天北京天气如何"
+	const evidence = "天气测试记录为晴"
+	r := newRig(t, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
+		backend, err := turnBackend(in)
+		if err != nil {
+			return err
+		}
+		switch {
+		case in.Text == original:
+			receipt, err := backend.AskBot(ctx, "aa", "查一下群里的天气记录")
+			if err != nil {
+				return err
+			}
+			retry, err := backend.AskBot(ctx, "teammate", "查一下群里的天气记录")
+			if err != nil || retry != receipt {
+				return fmt.Errorf("repeated handoff created another assignment: %v", err)
+			}
+			emit(driver.Event{Kind: driver.EvText, Text: receipt})
+		case in.Model == "teammate":
+			result, err := backend.CallExternal(ctx, "external_chat_history", json.RawMessage(`{"source":"team","message_id":"weather"}`))
+			if err != nil || !strings.Contains(fmt.Sprint(result), evidence) {
+				return fmt.Errorf("teammate could not read the group record: %v, %v", result, err)
+			}
+			emit(driver.Event{Kind: driver.EvText, Text: evidence})
+		case strings.Contains(in.System, handoffResultInstruction):
+			t.Error("original speaker was unnecessarily resumed")
+		default:
+			return errors.New("unexpected room participant or follow-up")
+		}
+		return nil
+	}})
+	for _, b := range []store.Bot{
+		{ID: "lead", Name: "bqbot", Engine: "test", Model: "lead"},
+		{ID: "teammate", Name: "aa", Engine: "test", Model: "teammate"},
+		{ID: "outsider", Name: "aa", Engine: "test", Model: "outsider"},
+	} {
+		if err := r.st.SaveBot(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.h.SaveRoom(store.Room{ID: "team", Name: "Team", LeadID: "lead", Members: []string{"lead", "teammate"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.AppendRoom("team", store.Message{ID: "weather", Role: "user", Text: evidence}); err != nil {
+		t.Fatal(err)
+	}
+	question, err := r.h.SendRoom("team", original, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJobs(t, r.h)
+	history, err := r.st.RoomTranscript("team")
+	if err != nil || len(history) < 2 {
+		t.Fatal("missing group conversation", err)
+	}
+	last := history[len(history)-1]
+	if last.BotID != "teammate" || last.RequestID != question.ID || last.Text != evidence {
+		t.Fatalf("result did not come back to the original sender: %+v", history)
+	}
 }
 
 func TestStopRoomCancelsInFlightAutoRouting(t *testing.T) {
@@ -644,7 +709,7 @@ func TestStopRoomCancelsInFlightAutoRouting(t *testing.T) {
 	}
 }
 
-func TestRoomHandoffUsesSharedContextAndWakesOnce(t *testing.T) {
+func TestRoomHandoffUsesSharedContextAndRepliesOnce(t *testing.T) {
 	inputs := make(chan driver.TurnInput, 1)
 	r := newRig(t, &asker{}, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
 		if !strings.Contains(in.Text, "another of the person's bots, asks you this") {
@@ -668,7 +733,7 @@ func TestRoomHandoffUsesSharedContextAndWakesOnce(t *testing.T) {
 		t.Fatalf("handoff context %+v", input)
 	}
 	messages, err := r.st.RoomTranscript(room.ID)
-	if err != nil || len(messages) != 6 || !strings.Contains(messages[len(messages)-1].Text, "channel answer") {
+	if err != nil || len(messages) != 4 || messages[len(messages)-1].BotID != b.ID || messages[len(messages)-1].Text != "channel answer" {
 		t.Fatalf("room handoff %+v %v", messages, err)
 	}
 	var senders []string
@@ -677,7 +742,7 @@ func TestRoomHandoffUsesSharedContextAndWakesOnce(t *testing.T) {
 			senders = append(senders, m.From+" "+m.BotID+" -> "+m.ToBotID)
 		}
 	}
-	if strings.Join(senders, "|") != "Ada "+a.ID+" -> "+b.ID+"|Bo "+b.ID+" -> "+a.ID {
+	if strings.Join(senders, "|") != "Ada "+a.ID+" -> "+b.ID {
 		t.Fatalf("wrong handoff authors or destinations: %v", senders)
 	}
 	main, _ := r.st.Transcript(a.ID)

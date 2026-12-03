@@ -22,7 +22,7 @@ func TestProfileEditPreservesLatestCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	original.Name = "Renamed"
-	original.ApprovalMode = "auto-edit"
+
 	if err := s.SaveProfile(original); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestProfileEditPreservesLatestCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bots[0].Cursor != "after" || bots[0].Name != "Renamed" || bots[0].ApprovalMode != "auto-edit" {
+	if bots[0].Cursor != "after" || bots[0].Name != "Renamed" {
 		t.Fatalf("profile overwrote continuation: %+v", bots[0])
 	}
 	original.Model = "new-model"
@@ -66,7 +66,7 @@ func TestSettingsEventsAndSessionEdits(t *testing.T) {
 	if info.Mode().Perm() != 0600 {
 		t.Fatal(info.Mode())
 	}
-	b := Bot{ID: NewID(), Name: "Ada", Engine: "claude", Cursor: "old", Effort: "high", ApprovalMode: "auto-edit"}
+	b := Bot{ID: NewID(), Name: "Ada", Engine: "claude", Cursor: "old", Effort: "high"}
 	s.SaveBot(b)
 	edited := b
 	edited.Model = "new"

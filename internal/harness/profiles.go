@@ -93,7 +93,7 @@ func (h *Harness) UpdateModelOptions(id string, options store.Bot, validate func
 		if options.ModelProvider != "" && options.ModelProvider != b.ModelProvider {
 			return errors.New("模型连接已切换，请重新打开模型列表")
 		}
-		b.Model, b.Effort, b.ApprovalMode = options.Model, options.Effort, options.ApprovalMode
+		b.Model, b.Effort = options.Model, options.Effort
 		return validate(*b)
 	})
 }

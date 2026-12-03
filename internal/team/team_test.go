@@ -32,7 +32,7 @@ func TestMarkdownRoundTripAndStrictPrivileges(t *testing.T) {
 	}
 }
 func TestExportNeverIncludesLocalState(t *testing.T) {
-	b := store.Bot{ID: "local", Name: "Echo", Engine: "echo", Cursor: "SECRET-CURSOR", ApprovalMode: "full-auto", Handoffs: map[string]string{"peer": "SECRET-HANDOFF"}}
+	b := store.Bot{ID: "local", Name: "Echo", Engine: "echo", Cursor: "SECRET-CURSOR", Handoffs: map[string]string{"peer": "SECRET-HANDOFF"}}
 	r := store.Routine{ID: "routine", BotID: "local", Name: "job", Prompt: "run", Enabled: true, NextAt: time.Now(), Kind: "interval", IntervalSeconds: 5}
 	d, err := Export("Team", []store.Bot{b}, nil, []store.Routine{r})
 	if err != nil {

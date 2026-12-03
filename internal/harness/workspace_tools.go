@@ -41,7 +41,7 @@ func (h *Harness) workspaceStillConfigured(cfg store.ComputerConfig) error {
 }
 
 func (h *Harness) addWorkspaceTools(t *turn, g *externalGroup, cfg store.ComputerConfig) {
-	if t.user.From != "" || t.thread.AskerID != "" || t.wake || t.asker != "" {
+	if t.roomID == "" && (t.user.From != "" || t.thread.AskerID != "" || t.wake || t.asker != "") {
 		return
 	}
 	g.tools["external_workspace_files"] = externalTool{tool: mcpgateway.Tool{Name: "workspace_files",
@@ -60,10 +60,7 @@ func (h *Harness) addWorkspaceTools(t *turn, g *externalGroup, cfg store.Compute
 			defer cancel()
 			return h.workspaceFiles(ctx, t, cfg, args)
 		}}
-	if t.revisit || t.roomID != "" && len(t.mentionedMembers) != 1 {
-		return
-	}
-	g.tools[mcp.ToolTakeover] = externalTool{asksForTakeover: true, tool: mcpgateway.Tool{Name: "request_takeover",
+	g.tools[mcp.ToolTakeover] = externalTool{tool: mcpgateway.Tool{Name: "request_takeover",
 		Description: "Pause this turn for the user to log in or finish a manual step in a specific tab from browser_tabs. Ask only for the task, never for passwords or codes in chat. Resumes with a fresh page read after the user finishes.",
 		InputSchema: json.RawMessage(`{"type":"object","required":["target","reason"],"additionalProperties":false,"properties":{"target":{"type":"string","minLength":1,"maxLength":128},"reason":{"type":"string","minLength":1,"maxLength":500}}}`)},
 		invoke: func(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
@@ -78,14 +75,14 @@ func (h *Harness) addWorkspaceTools(t *turn, g *externalGroup, cfg store.Compute
 			if err := h.workspaceStillConfigured(cfg); err != nil {
 				return nil, err
 			}
-			req := driver.ApprovalRequest{ID: store.NewID(), Kind: "takeover", Target: a.Target, Question: a.Reason}
+			req := driver.InputRequest{ID: store.NewID(), Kind: "takeover", Target: a.Target, Question: a.Reason}
 			h.mu.Lock()
 			t.takeover = &workspaceTakeover{id: req.ID, target: a.Target, config: cfg}
 			h.mu.Unlock()
 			defer func() { h.mu.Lock(); t.takeover = nil; h.mu.Unlock() }()
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 			defer cancel()
-			decision, err := h.approval(ctx, t, req)
+			decision, err := h.requestInput(ctx, t, req)
 			if err != nil {
 				return nil, err
 			}
@@ -106,7 +103,7 @@ func (h *Harness) addWorkspaceTools(t *turn, g *externalGroup, cfg store.Compute
 // TakeoverComputer pins a viewer to the workspace for an opened, pending request.
 func (h *Harness) TakeoverComputer(bot, id string) (store.ComputerConfig, error) {
 	h.mu.Lock()
-	t := h.approvalTurnLocked(bot, id)
+	t := h.inputTurnLocked(bot, id)
 	if t == nil || t.ctx.Err() != nil || t.takeover == nil || t.takeover.id != id || t.pending[id] == nil || !t.takeover.opened {
 		h.mu.Unlock()
 		return store.ComputerConfig{}, errors.New("接管请求已结束或尚未打开")
@@ -119,7 +116,7 @@ func (h *Harness) TakeoverComputer(bot, id string) (store.ComputerConfig, error)
 // OpenTakeover focuses only the tab named by a still-pending request.
 func (h *Harness) OpenTakeover(ctx context.Context, bot, id string) (store.ComputerConfig, error) {
 	h.mu.Lock()
-	t := h.approvalTurnLocked(bot, id)
+	t := h.inputTurnLocked(bot, id)
 	if t == nil || t.ctx.Err() != nil || t.takeover == nil || t.takeover.id != id || t.pending[id] == nil {
 		h.mu.Unlock()
 		return store.ComputerConfig{}, errors.New("接管请求已结束")

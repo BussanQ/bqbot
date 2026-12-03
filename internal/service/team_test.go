@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +24,7 @@ func TestTeamApplyExportAndConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Bots) != 2 || len(v.Rooms) != 1 || len(v.Routines) != 1 || v.Routines[0].Enabled || v.Bots[0].ApprovalMode != "ask" {
+	if len(v.Bots) != 2 || len(v.Rooms) != 1 || len(v.Routines) != 1 || v.Routines[0].Enabled {
 		t.Fatalf("invalid import: %#v", v)
 	}
 	if _, err := api.ApplyTeam(markdown); err == nil {
@@ -112,23 +111,31 @@ func TestHeadlessRunEngineFailureAndCancel(t *testing.T) {
 	}
 }
 
-func TestHeadlessRunApprovalAndTimeout(t *testing.T) {
+func TestHeadlessRunToolsQuestionsAndTimeout(t *testing.T) {
 	d := &fakeDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
-		if strings.Contains(in.Text, "approval") {
-			_, err := in.Approve(ctx, driver.ApprovalRequest{ID: "approval", Kind: "tool", Tool: "write", Input: []byte(`{"path":"file"}`)})
+		if in.Text == "question" {
+			_, err := in.RequestInput(ctx, driver.InputRequest{Kind: "question", Question: "Which document?"})
 			return err
+		}
+		if in.Text == "tool completed" {
+			emit(driver.Event{Kind: driver.EvTool, Text: "fixture"})
+			return nil
 		}
 		<-ctx.Done()
 		return ctx.Err()
 	}}
 	_, api, _ := newTestService(t, d)
 	b := mustSave(t, api, "bot")
-	v, err := api.Run(context.Background(), RunRequest{Bot: b.ID, Text: "approval", TimeoutSeconds: 3})
+	v, err := api.Run(context.Background(), RunRequest{Bot: b.ID, Text: "tool completed", TimeoutSeconds: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Status != "approval_required" {
+	if v.Status != "completed" {
 		t.Fatalf("approval result %#v", v)
+	}
+	v, err = api.Run(context.Background(), RunRequest{Bot: b.ID, Text: "question", TimeoutSeconds: 3})
+	if err != nil || v.Status != "input_required" {
+		t.Fatal(v, err)
 	}
 	v, err = api.Run(context.Background(), RunRequest{Bot: b.ID, Text: "wait", TimeoutSeconds: 1})
 	if err != nil {

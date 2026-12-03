@@ -16,14 +16,19 @@ const roomPass = "[[PASS]]"
 const maxPeerFollowups = 4
 
 type roomRound struct {
-	hasReply     bool
-	awaitingPeer []*turn
-	threads      map[string]store.Thread
-	followups    int
+	hasReply  bool
+	answers   []string
+	followups int
 }
 
-func (t *turn) acceptsRoomTarget(id string) bool {
-	return len(t.mentionedMembers) == 0 || slices.Contains(t.mentionedMembers, id)
+// Hold only a streamed prefix shared with an earlier answer to this request.
+// Once it differs, emit delivers the accumulated text as one normal update.
+func (r *roomRound) couldRepeat(text string) bool {
+	text = strings.TrimSpace(text)
+	if strings.HasPrefix(roomPass, text) {
+		return true
+	}
+	return slices.ContainsFunc(r.answers, func(answer string) bool { return strings.HasPrefix(answer, text) })
 }
 
 func discussionHistory(t *turn, history []store.Message, in *driver.TurnInput) []store.Message {
@@ -80,17 +85,13 @@ func (h *Harness) advanceDiscussionLocked(t *turn) {
 		return
 	}
 	r := t.round
-	var readers []*turn
-	if t.reply.Text != "" {
-		r.hasReply = true
-		readers, r.awaitingPeer = r.awaitingPeer, nil
-	}
-	if !t.revisit {
-		r.awaitingPeer = append(r.awaitingPeer, t)
-	}
 	text := strings.TrimSpace(t.reply.Text)
+	if text != "" {
+		r.hasReply = true
+		r.answers = append(r.answers, text)
+	}
 	direct := strings.HasPrefix(text, "@") || strings.HasPrefix(text, "＠")
-	if len(readers) == 0 && !direct {
+	if !direct || t.dispatched > 0 {
 		return
 	}
 	room, err := h.Store.Room(t.roomID)
@@ -98,23 +99,14 @@ func (h *Harness) advanceDiscussionLocked(t *turn) {
 		h.publishLocked(t, Update{BotID: t.bot.ID, Err: err})
 		return
 	}
-	enqueue := func(bot store.Bot, ref *store.MessageReference) {
+	enqueue := func(bot store.Bot, thread store.Thread, ref *store.MessageReference) {
 		next := newTurn(context.Background(), bot, t.user, nil)
-		next.roomID, next.thread, next.round = t.roomID, r.threads[bot.ID], r
+		next.roomID, next.thread, next.round = t.roomID, thread, r
 		next.roomUserRecorded, next.revisit = true, true
-		next.mentionedMembers = t.mentionedMembers
 		next.reply.ReplyTo = ref
 		if err := h.enqueueLocked(next); err != nil {
 			h.publishLocked(next, Update{BotID: next.bot.ID, Err: err})
 		}
-	}
-	for _, prior := range readers {
-		if member(room, prior.bot.ID) && !h.deleting[prior.bot.ID] {
-			enqueue(prior.bot, nil)
-		}
-	}
-	if !direct {
-		return
 	}
 	bots, err := h.Store.Bots()
 	if err != nil {
@@ -126,7 +118,7 @@ func (h *Harness) advanceDiscussionLocked(t *turn) {
 		return
 	}
 	id := ids[0]
-	if _, eligible := r.threads[id]; !eligible || id == t.bot.ID || h.deleting[id] {
+	if id == t.bot.ID || h.deleting[id] {
 		return
 	}
 	ref := h.reference(t.reply, t.thread.ID)
@@ -139,8 +131,13 @@ func (h *Harness) advanceDiscussionLocked(t *turn) {
 	if r.followups < maxPeerFollowups {
 		for _, bot := range bots {
 			if bot.ID == id {
+				thread, err := h.Store.RoomThread(t.roomID, id)
+				if err != nil {
+					h.publishLocked(t, Update{BotID: t.bot.ID, Err: err})
+					return
+				}
 				r.followups++
-				enqueue(bot, ref)
+				enqueue(bot, thread, ref)
 				break
 			}
 		}
@@ -149,8 +146,25 @@ func (h *Harness) advanceDiscussionLocked(t *turn) {
 
 // A member deciding to pass has no chat bubble, including during reconnect.
 func (t *turn) visibleReply() *store.Message {
-	if t.round != nil && t.reply.Text == "" && len(t.reply.Tools) == 0 {
+	if t.internalRoomWork() {
+		// Deliver files produced for the group under their actual author's name.
+		if len(t.reply.Attachments) == 0 {
+			return nil
+		}
+		m := t.reply
+		m.Text, m.Tools, m.ToolResults = "", nil, nil
+		return clone(m)
+	}
+	if t.round != nil && t.reply.Text == "" && len(t.reply.Tools) == 0 && len(t.reply.Attachments) == 0 {
 		return nil
 	}
 	return clone(t.reply)
+}
+
+func (t *turn) internalRoomWork() bool {
+	return t.roomID != "" && t.job != nil && !t.job.directRoomReply
+}
+
+func (t *turn) hasPublicInput() bool {
+	return !t.wake && !t.roomUserRecorded && !t.internalRoomWork()
 }

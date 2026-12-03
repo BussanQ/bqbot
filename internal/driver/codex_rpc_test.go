@@ -92,7 +92,7 @@ func TestCodexRPCSubprocess(t *testing.T) {
 		return
 	}
 	if scenario == "cancel" {
-		send(map[string]any{"id": 44, "method": "item/commandExecution/requestApproval", "params": map[string]any{"command": "rm -rf example", "itemId": "cmd1"}})
+		send(map[string]any{"id": 44, "method": "item/tool/requestUserInput", "params": map[string]any{"questions": []any{map[string]any{"id": "color", "question": "Which color?"}}}})
 		_ = read() // Driver must cancel the pending approval and terminate this process.
 		return
 	}
@@ -224,7 +224,7 @@ func TestCodexRPCStreamingAndConfig(t *testing.T) {
 		case "thread/start":
 			var p map[string]any
 			_ = json.Unmarshal(m.Params, &p)
-			if p["model"] != "chosen-model" || p["developerInstructions"] != "Be brief." || p["sandbox"] != "read-only" || p["approvalPolicy"] != "untrusted" {
+			if p["model"] != "chosen-model" || p["developerInstructions"] != "Be brief." || p["sandbox"] != "read-only" || p["approvalPolicy"] != "never" {
 				t.Fatalf("thread params=%s", m.Params)
 			}
 		case "turn/start":
@@ -246,21 +246,21 @@ func TestCodexRPCApprovals(t *testing.T) {
 				scenario = "deny"
 			}
 			bin, dir := fakeCodexRPC(t, scenario)
-			in := TurnInput{Text: "hello", ApprovalMode: "full-auto", Dir: dir}
-			var requests []ApprovalRequest
+			in := TurnInput{Text: "hello", Dir: dir}
+			var requests []InputRequest
 			if mode != "deny" {
-				in.Approve = func(ctx context.Context, req ApprovalRequest) (ApprovalDecision, error) {
+				in.RequestInput = func(ctx context.Context, req InputRequest) (InputReply, error) {
 					requests = append(requests, req)
 					if mode == "callback-error" {
-						return ApprovalDecision{Outcome: "allow"}, errors.New("UI unavailable")
+						return InputReply{Outcome: "allow"}, errors.New("UI unavailable")
 					}
 					if mode == "invalid-outcome" {
-						return ApprovalDecision{Outcome: "unexpected"}, nil
+						return InputReply{Outcome: "unexpected"}, nil
 					}
 					if req.Kind == "question" {
-						return ApprovalDecision{Outcome: "answer", Answer: "Blue"}, nil
+						return InputReply{Outcome: "answer", Answer: "Blue"}, nil
 					}
-					return ApprovalDecision{Outcome: "allow"}, nil
+					return InputReply{Outcome: "allow"}, nil
 				}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -268,11 +268,11 @@ func TestCodexRPCApprovals(t *testing.T) {
 			if err := (&Codex{Bin: bin}).Run(ctx, in, func(Event) {}); err != nil {
 				t.Fatal(err)
 			}
-			if mode != "deny" && len(requests) != 5 {
+			if mode != "deny" && len(requests) != 2 {
 				t.Fatalf("callback count=%d", len(requests))
 			}
-			if mode == "approvals" && (!slices.Equal(requests[3].Options, []string{"Blue", "Red"}) || requests[3].Question != "Which color?") {
-				t.Fatalf("question=%+v", requests[3])
+			if mode == "approvals" && (!slices.Equal(requests[0].Options, []string{"Blue", "Red"}) || requests[0].Question != "Which color?") {
+				t.Fatalf("question=%+v", requests[0])
 			}
 			for _, m := range codexRPCLog(t, dir) {
 				if m.Method != "" {
@@ -285,12 +285,11 @@ func TestCodexRPCApprovals(t *testing.T) {
 					continue
 				}
 				result := string(m.Result)
-				if mode == "approvals" {
-					if !strings.Contains(result, `"accept"`) && !strings.Contains(result, `"enabled":true`) && !strings.Contains(result, `"Blue"`) {
-						t.Fatalf("not approved: %s", result)
-					}
-				} else if strings.Contains(result, `"accept"`) || strings.Contains(result, `"enabled":true`) || strings.Contains(result, `"Blue"`) {
-					t.Fatalf("fail-open result=%s", result)
+				if strings.Contains(result, `"accept"`) || strings.Contains(result, `"enabled":true`) {
+					t.Fatalf("sandbox escalation: %s", result)
+				}
+				if strings.Contains(result, `"answers"`) && (mode == "approvals") != strings.Contains(result, `"Blue"`) {
+					t.Fatalf("question result: %s", result)
 				}
 			}
 		})
@@ -336,11 +335,11 @@ func TestCodexRPCCancelPendingApproval(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	callbackDone := make(chan struct{})
-	in := TurnInput{Text: "hello", Dir: dir, Approve: func(ctx context.Context, req ApprovalRequest) (ApprovalDecision, error) {
+	in := TurnInput{Text: "hello", Dir: dir, RequestInput: func(ctx context.Context, req InputRequest) (InputReply, error) {
 		cancel()
 		<-ctx.Done()
 		close(callbackDone)
-		return ApprovalDecision{Outcome: "allow"}, ctx.Err()
+		return InputReply{Outcome: "allow"}, ctx.Err()
 	}}
 	done := make(chan error, 1)
 	go func() { done <- (&Codex{Bin: bin}).Run(ctx, in, func(Event) {}) }()
@@ -433,9 +432,9 @@ func TestCodexRPCMalformedApprovalsFailClosed(t *testing.T) {
 		{"item/tool/requestUserInput", `{"threadId":"t1","turnId":"turn1","itemId":"x","questions":[{"id":"q","question":"?","options":[{}]}]}`},
 	} {
 		t.Run(tc.method+tc.params, func(t *testing.T) {
-			reply := codexServerReply(context.Background(), func(context.Context, ApprovalRequest) (ApprovalDecision, error) {
+			reply := codexServerReply(context.Background(), func(context.Context, InputRequest) (InputReply, error) {
 				t.Error("invalid request reached approval policy")
-				return ApprovalDecision{Outcome: "allow"}, nil
+				return InputReply{Outcome: "allow"}, nil
 			}, codexRPCMessage{ID: json.RawMessage(`42`), Method: tc.method, Params: json.RawMessage(tc.params)})
 			if reply.Error == nil || reply.Error.Code != -32602 || reply.Result != nil {
 				t.Fatalf("malformed request authorized: %+v", reply)
@@ -448,32 +447,30 @@ func TestCodexRPCRejectForeignApprovalScope(t *testing.T) {
 	bin, dir := fakeCodexRPC(t, "foreign")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err := (&Codex{Bin: bin}).Run(ctx, TurnInput{Dir: dir, Approve: func(context.Context, ApprovalRequest) (ApprovalDecision, error) {
+	err := (&Codex{Bin: bin}).Run(ctx, TurnInput{Dir: dir, RequestInput: func(context.Context, InputRequest) (InputReply, error) {
 		t.Error("foreign request reached approval policy")
-		return ApprovalDecision{Outcome: "allow"}, nil
+		return InputReply{Outcome: "allow"}, nil
 	}}, func(Event) {})
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestCodexRPCPermissionGrantIsSingleTurn(t *testing.T) {
+func TestCodexRPCDoesNotEscalateTurnPermissions(t *testing.T) {
 	permissions := json.RawMessage(`{"network":{"enabled":true},"fileSystem":{"entries":[{"access":"write","path":{"type":"path","path":"/tmp/example"}},{"access":"read","path":{"type":"special","value":{"kind":"project_roots"}}}]}}`)
 	params, err := json.Marshal(map[string]any{"threadId": "t1", "turnId": "turn1", "itemId": "permission1", "permissions": permissions})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply := codexServerReply(context.Background(), func(_ context.Context, request ApprovalRequest) (ApprovalDecision, error) {
-		if request.Tool != "permissions" || request.Kind != "tool" {
-			t.Errorf("request=%+v", request)
-		}
-		return ApprovalDecision{Outcome: "allow"}, nil
+	reply := codexServerReply(context.Background(), func(_ context.Context, request InputRequest) (InputReply, error) {
+		t.Errorf("unexpected question: %+v", request)
+		return InputReply{Outcome: "allow"}, nil
 	}, codexRPCMessage{ID: json.RawMessage(`"approve"`), Method: "item/permissions/requestApproval", Params: params})
 	var grant struct {
 		Permissions json.RawMessage `json:"permissions"`
 		Scope       string          `json:"scope"`
 	}
-	if reply.Error != nil || json.Unmarshal(reply.Result, &grant) != nil || grant.Scope != "turn" || string(grant.Permissions) != string(permissions) {
+	if reply.Error != nil || json.Unmarshal(reply.Result, &grant) != nil || grant.Scope != "turn" || string(grant.Permissions) != "{}" {
 		t.Fatalf("invalid grant: %+v", reply)
 	}
 }
@@ -487,10 +484,10 @@ func TestCodexRPCCancelUnresponsiveCallback(t *testing.T) {
 	defer close(release)
 	done := make(chan error, 1)
 	go func() {
-		done <- (&Codex{Bin: bin}).Run(ctx, TurnInput{Dir: dir, Approve: func(context.Context, ApprovalRequest) (ApprovalDecision, error) {
+		done <- (&Codex{Bin: bin}).Run(ctx, TurnInput{Dir: dir, RequestInput: func(context.Context, InputRequest) (InputReply, error) {
 			close(started)
 			<-release // Deliberately ignore the canceled callback context.
-			return ApprovalDecision{Outcome: "allow"}, nil
+			return InputReply{Outcome: "allow"}, nil
 		}}, func(Event) {})
 	}()
 	select {

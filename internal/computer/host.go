@@ -222,7 +222,7 @@ func (h *Host) call(ctx context.Context, name string, args json.RawMessage) (jso
 	r := h.run
 	if expected, bound := ctx.Value(hostSessionKey{}).(*hostRun); bound && expected != r {
 		h.mu.Unlock()
-		return nil, errors.New("本机控制已重启，请在新一轮对话中重新审批")
+		return nil, errors.New("本机控制已重启，请在新一轮对话中重试")
 	}
 	if r == nil || r.ctx.Err() != nil {
 		h.mu.Unlock()

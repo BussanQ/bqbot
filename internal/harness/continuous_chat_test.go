@@ -22,7 +22,7 @@ func TestConcurrentPrivateRequestsKeepTheirOwnRepliesAndApprovals(t *testing.T) 
 		if in.Text == "recap" {
 			return nil
 		}
-		decision, err := in.Approve(ctx, driver.ApprovalRequest{ID: "provider-1", Kind: "question", Question: in.Text})
+		decision, err := in.RequestInput(ctx, driver.InputRequest{ID: "provider-1", Kind: "question", Question: in.Text})
 		if err != nil {
 			return err
 		}
@@ -84,7 +84,7 @@ func TestConcurrentPrivateRequestsKeepTheirOwnRepliesAndApprovals(t *testing.T) 
 	if err := h.StopRun("different-chat", false, runs[first.ID]); err == nil {
 		t.Fatal("accepted cross-chat stop")
 	}
-	if err := h.Approve(b.ID, cards[second.ID], driver.ApprovalDecision{Outcome: "answer", Answer: "blue"}); err != nil {
+	if err := h.AnswerInput(b.ID, cards[second.ID], driver.InputReply{Outcome: "answer", Answer: "blue"}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, func() bool { return snap().Running == 1 })
@@ -92,7 +92,7 @@ func TestConcurrentPrivateRequestsKeepTheirOwnRepliesAndApprovals(t *testing.T) 
 	if len(u.LiveReplies) != 1 || u.LiveReplies[0].RequestID != first.ID || len(u.Approvals) != 1 || u.Approvals[0].MessageID != first.ID {
 		t.Fatal("completing beta cleared alpha")
 	}
-	if err := h.Approve(b.ID, cards[second.ID], driver.ApprovalDecision{Outcome: "answer", Answer: "stale"}); err == nil {
+	if err := h.AnswerInput(b.ID, cards[second.ID], driver.InputReply{Outcome: "answer", Answer: "stale"}); err == nil {
 		t.Fatal("stale card answered a sibling task")
 	}
 	third := send("gamma")
@@ -106,7 +106,7 @@ func TestConcurrentPrivateRequestsKeepTheirOwnRepliesAndApprovals(t *testing.T) 
 		}
 	}
 	eventually(t, func() bool { return snap().Running == 1 })
-	if err := h.Approve(b.ID, cards[first.ID], driver.ApprovalDecision{Outcome: "answer", Answer: "gold"}); err != nil {
+	if err := h.AnswerInput(b.ID, cards[first.ID], driver.InputReply{Outcome: "answer", Answer: "gold"}); err != nil {
 		t.Fatal(err)
 	}
 	waitJobs(t, h)
@@ -146,7 +146,7 @@ func TestGroupDiscussionCanBeRecalledFromPrivateChat(t *testing.T) {
 	}})
 	ada := coordinationBot(t, r, "ada")
 	bo := coordinationBot(t, r, "bo")
-	ada.ApprovalMode = "full-auto"
+
 	if err := r.h.SaveProfile(ada); err != nil {
 		t.Fatal(err)
 	}
@@ -261,9 +261,9 @@ func TestComputerAccessSharedAcrossConcurrentTurns(t *testing.T) {
 	release()
 }
 
-func TestDelegatedApprovalReturnsToOriginalPrivateChat(t *testing.T) {
+func TestDelegatedQuestionReturnsToOriginalPrivateChat(t *testing.T) {
 	r := newRig(t, &asker{}, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
-		d, err := in.Approve(ctx, driver.ApprovalRequest{ID: "request", Kind: "tool", Tool: "write"})
+		d, err := in.RequestInput(ctx, driver.InputRequest{ID: "request", Kind: "question", Question: "Which draft?"})
 		if err == nil {
 			emit(driver.Event{Kind: driver.EvText, Text: d.Outcome})
 		}
@@ -275,7 +275,7 @@ func TestDelegatedApprovalReturnsToOriginalPrivateChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var card *driver.ApprovalRequest
+	var card *driver.InputRequest
 	for card == nil {
 		u := receive(t, r.ups)
 		if u.Approval != nil {
@@ -293,7 +293,7 @@ func TestDelegatedApprovalReturnsToOriginalPrivateChat(t *testing.T) {
 	if i < 0 || len(snapshot[i].Approvals) != 1 || snapshot[i].Approvals[0].MessageID != msg.ID || snapshot[i].Approvals[0].BotID != bo.ID {
 		t.Fatal("could not restore the delegated approval after reconnect")
 	}
-	if err := r.h.Approve(bo.ID, card.ID, driver.ApprovalDecision{Outcome: "allow"}); err != nil {
+	if err := r.h.AnswerInput(bo.ID, card.ID, driver.InputReply{Outcome: "answer", Answer: "draft A"}); err != nil {
 		t.Fatal(err)
 	}
 	waitJobs(t, r.h)

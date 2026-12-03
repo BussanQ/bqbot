@@ -6,7 +6,7 @@
 
 在桌面端 bqbot 单聊顶部点击伙伴头像或名称，打开模型服务设置，填写支持 Chat Completions 流式响应及 function calling 的服务地址、密钥环境变量名和模型 ID。可使用本地服务。使用官方默认地址时会读取 `OPENAI_API_KEY`，自定义服务只读取明确指定的变量。设置环境变量后需从能继承这些变量的环境启动 bqbot 服务或桌面应用。
 
-bqbot 沿用现有对话记忆、转交和工具审批。内置伙伴还会读取当前工作目录中可选的 `AGENTS.md`（最大 32 KiB）。私人对话的默认目录是 `~/.bqbot/work/<bot-id>/`，频道使用频道目录。这与 Linux 容器中的桌面文件是两个位置。
+bqbot 沿用现有对话记忆和伙伴转交。内置伙伴还会读取当前工作目录中可选的 `AGENTS.md`（最大 32 KiB）。私人对话的默认目录是 `~/.bqbot/work/<bot-id>/`，频道使用频道目录。这与 Linux 容器中的桌面文件是两个位置。
 
 ## 从桌面启动本机工作区
 
@@ -38,7 +38,7 @@ Xvnc 提供一台 1280×800 Linux 桌面。顶部的应用菜单可以启动程�
 - **接管电脑**：点画面上方的「接管电脑」，即可在实时桌面上移动鼠标、左右键点击、拖动、滚动和使用键盘组合键。点「释放接管」或按 **Shift + Esc** 返回观看；关闭面板或应用失去焦点也会释放接管。接管期间由当前用户独占输入。通过对话卡片请求接管时，发起请求的伙伴还会暂停读取画面和文件。
 - **截图模式**：展开「截图与更多操作」，勾选允许单次操作后，可以点按截图、发送文字或按键。实时接管需要 WebRTC 连接。旧版远程 Bridge 请先重新运行 `./workspace/build.sh` 和上面的 Compose 构建命令。旧版本机托管工作区会在下次打开时升级并重启原容器，保留文件和浏览器配置。
 - **浏览器操作**通过工作区 Chromium 的 CDP 连接执行。点「读取网页」后可选择元素、点击或填写。对于单选下拉框，选择可用项并点「选择选项」，面板会回读页面确认结果。**辅助功能**可以读取 AT-SPI 树，从列表中选择并激活桌面控件。找不到原控件时重新读取即可。
-- **Agent 操作**使用既有的 `external_computer` 工具。浏览器支持 `browser_tabs`、`browser_open`、`browser_read`、`browser_click`、`browser_fill` 和 `browser_select`。选择下拉项时，传入 `browser_read` 返回的 `selector` 和选项的原始 `value`（参数名为 `option`）。GUI 支持 `gui_tree`、`gui_invoke`，以及截图、坐标、文字、按键和滚动。每次操作经过原有 MCP 审批，consult 模式没有电脑工具。
+- **Agent 操作**使用既有的 `external_computer` 工具。浏览器支持 `browser_tabs`、`browser_open`、`browser_read`、`browser_click`、`browser_fill` 和 `browser_select`。选择下拉项时，传入 `browser_read` 返回的 `selector` 和选项的原始 `value`（参数名为 `option`）。GUI 支持 `gui_tree`、`gui_invoke`，以及截图、坐标、文字、按键和滚动。伙伴从当轮工具网关直接执行操作，咨询和委派也可以调用同一台电脑。
 
 ### 核验网页操作
 
@@ -72,7 +72,7 @@ Xvnc 提供一台 1280×800 Linux 桌面。顶部的应用菜单可以启动程�
 | `BQBOT_MEDIA_PORT`、`BQBOT_MEDIA_BIND_ADDR` | 选择 WebRTC 使用的固定 UDP 端口及宿主机绑定地址，在网络中放行这个 UDP 端口。 |
 | `BQBOT_ICE_HOST` | 填客户端能直接到达的宿主机 IPv4 地址，如 VPN 地址。同机 Docker Desktop 使用默认的 `127.0.0.1`。 |
 
-Bridge 使用 Bearer 令牌。供其他 MCP 客户端使用的 Streamable HTTP 地址是 `<Bridge 根地址>/mcp`，工具名为 `workspace_action`。给其他客户端 Bridge 令牌会直接授予其操作这台工作区的能力。bqbot 自身的 Agent 只收到逐轮授权，页面只收到 WebRTC 会话描述。手机聊天配对继续使用原来的聊天权限。
+Bridge 使用 Bearer 令牌。供其他 MCP 客户端使用的 Streamable HTTP 地址是 `<Bridge 根地址>/mcp`，工具名为 `workspace_action`。给其他客户端 Bridge 令牌会直接授予其操作这台工作区的能力。bqbot 自身的 Agent 使用当轮工具连接凭证，页面只收到 WebRTC 会话描述。手机聊天配对继续使用原来的聊天权限。
 
 此版本使用直连 IPv4 UDP，没有部署 TURN 中继。只转发 HTTP 即可继续使用 MCP 操作和截图，实时视频还需要媒体端口可达。镜像中的 Chromium 以普通用户运行并为容器兼容性关闭 Chromium 自身的 sandbox。隔离边界为该伙伴的 Linux 容器。Compose 只挂载工作区专用卷。
 

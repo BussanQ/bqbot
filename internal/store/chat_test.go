@@ -31,6 +31,47 @@ func mustStore(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestOldHandoffReceiptsAreHiddenInHistorySearchAndRecall(t *testing.T) {
+	s, a, b := phase3Store(t)
+	room := Room{ID: "team", Name: "Team", Members: []string{a.ID, b.ID}, LeadID: a.ID}
+	mustStore(t, s.SaveRoom(room))
+	success := "Handoff completed by Alpha (assignment 2ce86dc0d6a465cc, thread ed616f7939946e52). Continue answering the original request using this result. If the acceptance criterion is not met, coordinate_bots with mode rework can request a correction.\n\n北京天气"
+	failure := "Handoff to Alpha failed (assignment 2ce86dc0d6a465cc). Explain the failure and continue.\nupstream error"
+	privateReceipt := strings.Replace(success, "ed616f7939946e52", "handoff-aabbccddeeff001122334455", 1)
+	mustStore(t, s.Append(b.ID, Message{ID: "old-private", Role: "user", From: a.Name, BotID: a.ID, ToBotID: b.ID, Text: privateReceipt}))
+	private, err := s.ThreadTranscript(b.ID)
+	mustStore(t, err)
+	if len(private) != 0 {
+		t.Fatal("old private handoff remained visible")
+	}
+	for _, m := range []Message{
+		{ID: "answer", Role: "assistant", BotID: a.ID, From: a.Name, Text: "北京天气"},
+		{ID: "success", Role: "user", BotID: a.ID, ToBotID: b.ID, From: a.Name, Text: success},
+		{ID: "failure", Role: "user", BotID: a.ID, ToBotID: b.ID, From: a.Name, Text: failure},
+		{ID: "human", Role: "user", Text: success},
+		{ID: "task", Role: "user", BotID: a.ID, ToBotID: b.ID, From: a.Name, Text: "Handoff completed by Alpha is the phrase to translate."},
+	} {
+		m.At = time.Now()
+		mustStore(t, s.AppendRoom(room.ID, m))
+	}
+	rows, err := s.RoomTranscript(room.ID)
+	mustStore(t, err)
+	if len(rows) != 3 || rows[0].ID != "answer" || rows[1].ID != "human" || rows[2].ID != "task" {
+		t.Fatalf("visible rows: %+v", rows)
+	}
+	hits, err := s.Search("Continue answering")
+	mustStore(t, err)
+	if len(hits) != 1 || hits[0].Message.ID != "human" {
+		t.Fatalf("search: %+v", hits)
+	}
+	for _, id := range []string{"success", "failure", "human"} {
+		hits, err := s.RecallChats(a.ID, room.ID, ChatQuery{Source: room.ID, MessageID: id}, false, "")
+		if id == "human" && (err != nil || len(hits) != 1) || id != "human" && len(hits) != 0 {
+			t.Fatalf("recall %s: %+v, %v", id, hits, err)
+		}
+	}
+}
 func TestThreadsMigrateAndKeepIndependentHistories(t *testing.T) {
 	s, a, b := phase3Store(t)
 	mustStore(t, s.Append(a.ID, Message{ID: "old-main", Role: "user", Text: "main history"}))

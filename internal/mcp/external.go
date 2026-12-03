@@ -10,6 +10,9 @@ import (
 // ToolMemory manages the notebook bound to the current turn.
 const ToolMemory = "manage_memory"
 
+// ToolReadWebpage reads public HTTP(S) text without a configured desktop.
+const ToolReadWebpage = "external_read_webpage"
+
 // ToolTakeover pauses agent actions while a person controls the workspace.
 const ToolTakeover = "external_request_takeover"
 
@@ -45,9 +48,12 @@ func (c *HTTPBackend) CallExternal(ctx context.Context, name string, args json.R
 	return result, nil
 }
 func listTools(ctx context.Context, b Backend) (map[string]any, error) {
-	base := backendTools(b)
+	base := toolList
+	if _, supportsThreads := b.(ThreadBackend); !supportsThreads {
+		base = map[string]any{"tools": toolList["tools"].([]any)[:2]}
+	}
 	external, ok := b.(ExternalBackend)
-	if !ok || approvalRestricted(b) {
+	if !ok {
 		return base, nil
 	}
 	tools, err := external.ExternalTools(ctx)

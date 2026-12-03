@@ -64,12 +64,7 @@ export function chatFields(field, bot) {
     <div data-model-field>${field("模型", "model", bot.model, { placeholder: "筛选或输入模型 ID，留空使用默认", max: 256 })}
       <div class="model-choices" role="group" aria-label="建议模型"></div>
       <p class="form-help" data-custom-model hidden>自定义模型的可用性和思考强度由提供方决定。</p></div>
-    <div class="form-row agent-policy">
-      ${field("思考强度", "effort", "", { select: [] })}
-      ${field("工具权限", "approval_mode", bot.approval_mode || "ask", { select: [
-        ["ask", "逐次询问"], ["auto-edit", "自动编辑"], ["full-auto", "完全自动"],
-      ] })}
-    </div><p class="form-help" data-permission-help></p>`;
+    ${field("思考强度", "effort", "", { select: [] })}`;
 }
 
 export function reasoningLevels(engine, model) {
@@ -81,7 +76,7 @@ export function reasoningLevels(engine, model) {
 }
 
 export function bindChatFields(form, bot, getEngines, loadModels) {
-  const { engine, model, effort, approval_mode: permission } = form.elements;
+  const { engine, model, effort } = form.elements;
   const choices = form.querySelector(".model-choices");
   function update(search, level) {
     const entry = getEngines().find((e) => e.name === engine.value);
@@ -99,26 +94,13 @@ export function bindChatFields(form, bot, getEngines, loadModels) {
     effort.replaceChildren(new Option("引擎默认", ""), ...levels.map((v) => new Option(v, v)));
     effort.value = levels.includes(level) ? level : "";
     effort.closest("label").hidden = !levels.length;
-    permission.closest("label").hidden = !hasTools(engine.value);
-    showPermissionHelp();
   }
-  function showPermissionHelp() {
-    const help = form.querySelector("[data-permission-help]");
-    help.hidden = !hasTools(engine.value);
-    help.textContent = {
-      ask: "工具请求由你逐次确认。",
-      "auto-edit": "常规文件编辑自动批准，其他工具仍需确认。",
-      "full-auto": "自动批准工具请求。Agent 提问时仍会等待你的回答。",
-    }[permission.value];
-  }
-  permission.onchange = showPermissionHelp;
   let previousEngine = bot.engine;
   engine.onchange = () => {
     if (!bot.id && form.elements.name?.value === agentName(previousEngine)) form.elements.name.value = agentName(engine.value);
     previousEngine = engine.value;
     loadModels?.(engine.value);
     model.value = "";
-    permission.value = "ask";
     update(false, "");
   };
   model.oninput = () => update(true, effort.value);

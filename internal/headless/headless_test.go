@@ -28,7 +28,7 @@ func TestExecuteRunJSONExportAndNoOverwrite(t *testing.T) {
 	}
 	defer s.Close()
 	api := service.NewClient(s.URL, s.Token)
-	if err := api.SaveBot(store.Bot{ID: "echo", Name: "Echo", Engine: "echo", ApprovalMode: "ask"}); err != nil {
+	if err := api.SaveBot(store.Bot{ID: "echo", Name: "Echo", Engine: "echo"}); err != nil {
 		t.Fatal(err)
 	}
 	file := filepath.Join(t.TempDir(), "result.json")

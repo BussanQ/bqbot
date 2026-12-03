@@ -13,13 +13,12 @@ import (
 
 // PartnerProfile contains the fields editable in the paired partner configuration form.
 type PartnerProfile struct {
-	Name         string `json:"name"`
-	Avatar       string `json:"avatar"`
-	Engine       string `json:"engine"`
-	Model        string `json:"model"`
-	Effort       string `json:"effort"`
-	ApprovalMode string `json:"approval_mode"`
-	Persona      string `json:"persona"`
+	Name    string `json:"name"`
+	Avatar  string `json:"avatar"`
+	Engine  string `json:"engine"`
+	Model   string `json:"model"`
+	Effort  string `json:"effort"`
+	Persona string `json:"persona"`
 }
 
 type PartnerEngine struct {
@@ -172,13 +171,16 @@ func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request) {
 		result, err = b.PartnerConfig(r.URL.Query().Get("bot"))
 	case r.URL.Path == "/api/partner-config" && r.Method == "POST":
 		var in struct {
-			Revision string         `json:"revision"`
-			Profile  PartnerProfile `json:"profile"`
+			Revision string `json:"revision"`
+			Profile  struct {
+				PartnerProfile
+				LegacyMode json.RawMessage `json:"approval_mode,omitempty"`
+			} `json:"profile"`
 		}
 		if !decodeLimit(w, r, &in, 7<<20) {
 			return
 		}
-		err = b.SavePartnerConfig(r.URL.Query().Get("bot"), in.Revision, in.Profile)
+		err = b.SavePartnerConfig(r.URL.Query().Get("bot"), in.Revision, in.Profile.PartnerProfile)
 	case r.URL.Path == "/api/providers" && (r.Method == "GET" || r.Method == "POST"):
 		if r.Method == "GET" {
 			result, err = b.Providers()

@@ -22,7 +22,7 @@ func (b remoteBackend) ConversationSnapshot(id string, room bool) (harness.Updat
 }
 
 func partnerProfile(bot store.Bot) (remote.PartnerProfile, string) {
-	p := remote.PartnerProfile{Name: bot.Name, Avatar: bot.Avatar, Engine: bot.Engine, Model: bot.Model, Effort: bot.Effort, ApprovalMode: bot.ApprovalMode, Persona: bot.Persona}
+	p := remote.PartnerProfile{Name: bot.Name, Avatar: bot.Avatar, Engine: bot.Engine, Model: bot.Model, Effort: bot.Effort, Persona: bot.Persona}
 	// Include the provider binding so an old editor cannot change a newly selected connection.
 	data, _ := json.Marshal([]any{bot.ID, bot.Created, bot.ModelProvider, p})
 	return p, fmt.Sprintf("%x", sha256.Sum256(data))
@@ -52,7 +52,7 @@ func (b remoteBackend) SavePartnerConfig(id, revision string, p remote.PartnerPr
 			return errors.New("伙伴配置已更新，请重新打开后再保存。")
 		}
 		bot.Name, bot.Avatar, bot.Persona = p.Name, p.Avatar, p.Persona
-		bot.Engine, bot.Model, bot.Effort, bot.ApprovalMode = p.Engine, p.Model, p.Effort, p.ApprovalMode
+		bot.Engine, bot.Model, bot.Effort = p.Engine, p.Model, p.Effort
 		settings, err := b.server.h.Store.EffectiveSettings()
 		if err != nil {
 			return err

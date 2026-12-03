@@ -9,11 +9,10 @@ import (
 	"bqbot/internal/store"
 )
 
-// ComputerRequest is a user-initiated action. Confirmed is required for input.
-// Agents must use the turn-scoped approval gateway, never this management API.
+// ComputerRequest runs a user-initiated action on their configured desktop.
 type ComputerRequest struct {
 	Action    computer.Action `json:"action"`
-	Confirmed bool            `json:"confirmed"`
+	Confirmed bool            `json:"confirmed,omitempty"` // accepted from older desktop clients
 }
 
 func (s *Server) computerRoutes(mux *http.ServeMux) {
@@ -52,11 +51,6 @@ func (s *Server) computerRoutes(mux *http.ServeMux) {
 		}
 		if e := v.Action.Validate(); e != nil {
 			fail(w, invalid(e.Error()))
-			return
-		}
-		readOnly := v.Action.Kind == "screenshot" || v.Action.Kind == "browser_tabs" || v.Action.Kind == "browser_read" || v.Action.Kind == "gui_tree"
-		if !readOnly && !v.Confirmed {
-			fail(w, problem{http.StatusForbidden, "computer input requires explicit confirmation"})
 			return
 		}
 		cfg, e := s.h.Store.Computer(b.ID)

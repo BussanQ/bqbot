@@ -25,8 +25,7 @@ func (d *Codex) Binary() string {
 	return "codex"
 }
 
-// Args configures the app-server. Approvals always go through the client;
-// automatic approval modes are enforced by TurnInput.Approve, not CLI flags.
+// Args starts the sandboxed app-server with the MCP tools for this turn.
 func (d *Codex) Args(in TurnInput) []string {
 	// The policy is sent on thread/start and thread/resume. Newer CLIs reject
 	// the legacy global approval_policy override before processing any request.

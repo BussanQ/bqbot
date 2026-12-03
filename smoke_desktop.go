@@ -48,7 +48,7 @@ func init() {
 		script := `(async () => {
     const wait = async predicate => { for (let i=0;i<100;i++){if(predicate()) return; await new Promise(r=>setTimeout(r,50));} throw Error('UI timeout'); };
     const click = selector => { const el=document.querySelector(selector); if(!el)throw Error('Missing '+selector);el.click(); };
-    await mygo.call('Desktop.Action',{kind:'save-bot',bot:{id:'smoke-bot',name:'演示伙伴',engine:'echo',approval_mode:'ask'}});
+    await mygo.call('Desktop.Action',{kind:'save-bot',bot:{id:'smoke-bot',name:'演示伙伴',engine:'echo'}});
     await wait(()=>document.querySelector('[data-select="smoke-bot"]'));
     click('[data-select="smoke-bot"]');
     const draft=document.getElementById('draft');draft.value='你好，验证剩余阶段的桌面功能。';draft.dispatchEvent(new Event('input'));click('#send');

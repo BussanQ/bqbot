@@ -57,7 +57,7 @@ func (h *Harness) SaveRoom(room store.Room) error {
 	for _, t := range h.running {
 		if t.roomID == room.ID && !member(room, t.bot.ID) {
 			t.cancel()
-			h.cancelApprovalsLocked(t)
+			h.cancelInputsLocked(t)
 		}
 	}
 	for _, q := range h.queues {
@@ -191,7 +191,7 @@ func (h *Harness) SubmitRoom(id string, in ChatInput) (store.Message, error) {
 		return store.Message{}, errors.New("channel changed during routing; retry message")
 	}
 	user := store.Message{ID: store.NewID(), Role: "user", Text: text, ReplyTo: ref, Attachments: append([]driver.Attachment(nil), in.Attachments...), At: time.Now()}
-	round := &roomRound{threads: make(map[string]store.Thread, len(targets))}
+	round := &roomRound{}
 	var turns []*turn
 	for _, botID := range targets {
 		if !member(room, botID) || h.deleting[botID] {
@@ -211,8 +211,7 @@ func (h *Harness) SubmitRoom(id string, in ChatInput) (store.Message, error) {
 		t.roomUserRecorded = true
 		t.round = round
 		t.serial = in.Mode == "queue"
-		round.threads[botID] = thread
-		t.mentionedMembers = mentions
+		t.addressed = len(mentions) > 0
 		turns = append(turns, t)
 	}
 	if len(turns) == 0 {

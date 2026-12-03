@@ -23,9 +23,8 @@ import (
 // Grant is the content of the grant file the app writes (mode 0600) for a
 // turn and removes when the turn ends.
 type Grant struct {
-	URL          string `json:"url"`
-	Token        string `json:"token"`
-	ApprovalOnly bool   `json:"approval_only,omitempty"`
+	URL   string `json:"url"`
+	Token string `json:"token"`
 }
 
 // Server is the server's name in the engines' configs; tools reach the model
@@ -69,11 +68,14 @@ func Main(args []string) error {
 	if err != nil {
 		return err
 	}
-	var g Grant
-	if err := json.Unmarshal(b, &g); err != nil || g.URL == "" || g.Token == "" {
+	var g struct {
+		Grant
+		OldApprovalOnly bool `json:"approval_only"`
+	}
+	if err := json.Unmarshal(b, &g); err != nil || g.OldApprovalOnly || g.URL == "" || g.Token == "" {
 		return fmt.Errorf("%s is not a bqbot grant file", args[0])
 	}
-	return Serve(context.Background(), os.Stdin, os.Stdout, &HTTPBackend{URL: g.URL, Token: g.Token, ApprovalOnly: g.ApprovalOnly})
+	return Serve(context.Background(), os.Stdin, os.Stdout, &HTTPBackend{URL: g.URL, Token: g.Token})
 }
 
 type request struct {
@@ -107,7 +109,7 @@ var toolList = map[string]any{"tools": []any{
 	},
 	map[string]any{
 		"name":        ToolAsk,
-		"description": "Dispatch a question asynchronously. Returns an acceptance receipt immediately. Finish this turn; you are automatically resumed with the result. Busy targets are queued. In a channel, targets must be channel members.",
+		"description": "Ask a teammate a question asynchronously and finish this turn after acceptance. In a channel the teammate answers the group directly. In a private conversation you resume with the result. Busy teammates are queued.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -182,7 +184,7 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer, b Backend) error {
 			reply(response{ID: req.ID, Result: map[string]any{
 				"protocolVersion": v,
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": backendName(b), "version": "1"},
+				"serverInfo":      map[string]any{"name": Server, "version": "1"},
 			}})
 		case "ping":
 			reply(response{ID: req.ID, Result: map[string]any{}})
@@ -217,9 +219,6 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer, b Backend) error {
 }
 
 func call(ctx context.Context, b Backend, params json.RawMessage) map[string]any {
-	if approvalRestricted(b) {
-		return callApproval(ctx, b, params)
-	}
 	if result, ok := coordinationCall(ctx, b, params); ok {
 		return result
 	}
@@ -283,9 +282,8 @@ func toolResult(text string, err error) map[string]any {
 
 // HTTPBackend calls the app's handoff endpoint.
 type HTTPBackend struct {
-	URL          string // http://127.0.0.1:port
-	Token        string
-	ApprovalOnly bool
+	URL   string // http://127.0.0.1:port
+	Token string
 	// Client overrides the local HTTP transport. A nil client disables proxies.
 	// ask_bot returns its dispatch receipt without waiting for the target.
 	Client *http.Client

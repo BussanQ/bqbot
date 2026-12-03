@@ -83,7 +83,7 @@ func (d *Desktop) Computer(r ComputerAction) (json.RawMessage, error) {
 	case "save-computer":
 		v, e = api.SaveComputer(r.Config)
 	case "action":
-		v, e = api.ComputerAction(r.BotID, service.ComputerRequest{Action: r.Action, Confirmed: r.Confirmed})
+		v, e = api.ComputerAction(r.BotID, service.ComputerRequest{Action: r.Action})
 	case "files-list":
 		v, e = api.WorkspaceFiles(r.BotID, r.Path)
 	case "file-upload":

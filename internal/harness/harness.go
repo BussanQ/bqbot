@@ -19,36 +19,36 @@ import (
 
 // Update is the service-facing runtime event, routed by ThreadID or RoomID.
 type Update struct {
-	ApprovalChat     string                   `json:"approval_chat,omitempty"` // private chat that initiated a delegation
-	LiveReplies      []store.Message          `json:"live_replies,omitempty"`
-	Running          int                      `json:"running,omitempty"` // active tasks in the addressed conversation
-	RunID            string                   `json:"run_id,omitempty"`  // each live reply has a stable ID
-	ThreadID         string                   `json:"thread_id,omitempty"`
-	RoomID           string                   `json:"room_id,omitempty"`
-	Thread           *store.Thread            `json:"thread,omitempty"`
-	Room             *store.Room              `json:"room,omitempty"`
-	Metadata         bool                     `json:"metadata,omitempty"`
-	Sequence         uint64                   `json:"sequence,omitempty"`
-	Sync             bool                     `json:"sync,omitempty"`
-	Bot              *store.Bot               `json:"bot,omitempty"`
-	Messages         []store.Message          `json:"messages,omitempty"`
-	QueuedMessages   []store.Message          `json:"queued_messages,omitempty"`
-	Approvals        []driver.ApprovalRequest `json:"approvals,omitempty"`
-	BotID            string                   `json:"bot_id"`
-	Reply            *store.Message           `json:"reply,omitempty"`
-	User             *store.Message           `json:"user,omitempty"`
-	Busy             bool                     `json:"busy"`
-	ActiveMember     bool                     `json:"active_member,omitempty"` // BotID is currently running in this room
-	Answering        string                   `json:"answering,omitempty"`
-	Done             bool                     `json:"done"`
-	Error            string                   `json:"error,omitempty"`
-	Err              error                    `json:"-"`
-	Approval         *driver.ApprovalRequest  `json:"approval,omitempty"`
-	ResolvedApproval string                   `json:"resolved_approval,omitempty"`
-	Event            *driver.Event            `json:"event,omitempty"`
-	Decision         *driver.ApprovalDecision `json:"decision,omitempty"`
-	QueuedUser       *store.Message           `json:"queued_user,omitempty"`
-	Queued           int                      `json:"queued"`
+	ApprovalChat     string                `json:"approval_chat,omitempty"` // private chat that initiated a delegation
+	LiveReplies      []store.Message       `json:"live_replies,omitempty"`
+	Running          int                   `json:"running,omitempty"` // active tasks in the addressed conversation
+	RunID            string                `json:"run_id,omitempty"`  // each live reply has a stable ID
+	ThreadID         string                `json:"thread_id,omitempty"`
+	RoomID           string                `json:"room_id,omitempty"`
+	Thread           *store.Thread         `json:"thread,omitempty"`
+	Room             *store.Room           `json:"room,omitempty"`
+	Metadata         bool                  `json:"metadata,omitempty"`
+	Sequence         uint64                `json:"sequence,omitempty"`
+	Sync             bool                  `json:"sync,omitempty"`
+	Bot              *store.Bot            `json:"bot,omitempty"`
+	Messages         []store.Message       `json:"messages,omitempty"`
+	QueuedMessages   []store.Message       `json:"queued_messages,omitempty"`
+	Approvals        []driver.InputRequest `json:"approvals,omitempty"`
+	BotID            string                `json:"bot_id"`
+	Reply            *store.Message        `json:"reply,omitempty"`
+	User             *store.Message        `json:"user,omitempty"`
+	Busy             bool                  `json:"busy"`
+	ActiveMember     bool                  `json:"active_member,omitempty"` // BotID is currently running in this room
+	Answering        string                `json:"answering,omitempty"`
+	Done             bool                  `json:"done"`
+	Error            string                `json:"error,omitempty"`
+	Err              error                 `json:"-"`
+	Approval         *driver.InputRequest  `json:"approval,omitempty"`
+	ResolvedApproval string                `json:"resolved_approval,omitempty"`
+	Event            *driver.Event         `json:"event,omitempty"`
+	Decision         *driver.InputReply    `json:"decision,omitempty"`
+	QueuedUser       *store.Message        `json:"queued_user,omitempty"`
+	Queued           int                   `json:"queued"`
 }
 
 // Harness runs turns. Configure Drivers and OnUpdate before submitting work;
@@ -93,15 +93,19 @@ type turn struct {
 	ancestors                 []string
 	chain                     *coordinationChain
 	delivery                  *asyncJob
+	reportDetails             string
 	thread                    store.Thread
 	roomID                    string
 	roomUserRecorded          bool
-	mentionedMembers          []string // explicit recipients of the originating room message
+	addressed                 bool // the person explicitly addressed this member on the initial room turn
 	round                     *roomRound
 	revisit                   bool
 	job                       *asyncJob
 	wake                      bool
 	dispatched                int
+	awaitingRoomAnswer        bool
+	roomReports               []*asyncJob
+	roomReceipts              map[mcp.AssignmentRequest]assignmentReceipt
 	bot                       store.Bot
 	depth                     int
 	asker, askerName          string
@@ -125,8 +129,8 @@ type turn struct {
 	computerKey               string
 	workspaceUse              *computerAccess
 	takeover                  *workspaceTakeover // guarded by Harness.mu
-	pending                   map[string]*pendingApproval
-	approvalIDs               map[string]bool
+	pending                   map[string]*pendingInput
+	inputIDs                  map[string]bool
 	steer                     chan string
 	waiting                   map[*turn]bool
 }
@@ -176,7 +180,7 @@ func (h *Harness) Submit(bot store.Bot, text string, attachments []driver.Attach
 
 func newTurn(parent context.Context, bot store.Bot, user store.Message, from *turn) *turn {
 	ctx, cancel := context.WithCancel(parent)
-	t := &turn{bot: bot, user: user, ctx: ctx, cancel: cancel, done: make(chan struct{}), pending: map[string]*pendingApproval{}, approvalIDs: map[string]bool{}, steer: make(chan string, 32), waiting: map[*turn]bool{}, reply: store.Message{ID: store.NewID(), RequestID: user.ID, Role: "assistant", At: time.Now()}}
+	t := &turn{bot: bot, user: user, ctx: ctx, cancel: cancel, done: make(chan struct{}), pending: map[string]*pendingInput{}, inputIDs: map[string]bool{}, steer: make(chan string, 32), waiting: map[*turn]bool{}, reply: store.Message{ID: store.NewID(), RequestID: user.ID, Role: "assistant", At: time.Now()}}
 	if from != nil {
 		t.originChat, t.originMessage = from.originChat, from.originMessage
 		if from.roomID == "" && from.thread.ID == from.bot.ID && t.originChat == "" {
@@ -186,14 +190,12 @@ func newTurn(parent context.Context, bot store.Bot, user store.Message, from *tu
 			t.reply.RequestID = from.reply.RequestID
 			t.user.RequestID = from.reply.RequestID
 		}
-		t.mentionedMembers = from.mentionedMembers
 		t.ancestors = append(append([]string{}, from.ancestors...), from.bot.ID)
 		t.chain = from.chain
 		t.consult = from.consult
 		t.depth = from.depth + 1
 		t.asker = from.bot.ID
 		t.askerName = from.bot.Name
-		t.bot.ApprovalMode = from.bot.ApprovalMode
 		t.user.From = from.bot.Name
 		t.user.BotID = from.bot.ID
 		t.user.ToBotID = bot.ID
@@ -238,7 +240,7 @@ func (h *Harness) enqueueLocked(t *turn) error {
 	}
 	h.queues[id] = append(h.queues[id], t)
 	queued := Update{BotID: id, Busy: true}
-	if !t.roomUserRecorded {
+	if t.hasPublicInput() {
 		queued.QueuedUser = clone(t.user)
 	}
 	err := h.publishLocked(t, queued)
@@ -329,7 +331,7 @@ func (h *Harness) stopLocked(id string) {
 	for _, t := range h.running {
 		if t.bot.ID == id {
 			t.cancel()
-			h.cancelApprovalsLocked(t)
+			h.cancelInputsLocked(t)
 		}
 	}
 }
@@ -370,7 +372,7 @@ func (h *Harness) DeleteBot(id string) error {
 	for _, t := range h.running {
 		if t.bot.ID == id || t.asker == id {
 			t.cancel()
-			h.cancelApprovalsLocked(t)
+			h.cancelInputsLocked(t)
 			waits = append(waits, t.done)
 		}
 	}
@@ -406,14 +408,21 @@ func (t *turn) contextErr() error {
 
 func (t *turn) cursor() string { return t.thread.Cursor }
 func (h *Harness) record(t *turn, m store.Message) error {
+	if m.Role == "user" && !t.hasPublicInput() {
+		return nil
+	}
+	if t.internalRoomWork() {
+		reply := t.visibleReply()
+		if reply == nil {
+			return nil
+		}
+		m = *reply
+	}
 	m.ThreadID = t.thread.ID
 	if m.Role != "user" {
 		m.BotID = t.bot.ID
 	}
 	if t.roomID != "" {
-		if m.Role == "user" && t.roomUserRecorded {
-			return nil
-		}
 		if m.Role != "user" {
 			m.From = t.reply.From
 		}
@@ -489,12 +498,15 @@ func (h *Harness) run(t *turn) {
 		err = t.contextErr()
 	}
 	t.cancel()
-	h.cancelApprovalsLocked(t)
+	h.cancelInputsLocked(t)
 	if t.err != nil {
 		err = errors.Join(err, t.err)
 	}
-	if t.round != nil && t.reply.Text == "" && err == nil && strings.TrimSpace(t.text.String()) != roomPass {
-		t.reply.Text = strings.TrimSpace(t.text.String())
+	if t.round != nil && t.reply.Text == "" && err == nil && !t.awaitingRoomAnswer {
+		answer := strings.TrimSpace(t.text.String())
+		if answer != roomPass && !slices.Contains(t.round.answers, answer) {
+			t.reply.Text = answer
+		}
 	}
 	stopped := errors.Is(err, context.Canceled) && t.err == nil
 	if stopped {
@@ -514,7 +526,7 @@ func (h *Harness) run(t *turn) {
 			t.reply.ToolResults[i] = result
 		}
 	}
-	if t.recorded && (t.reply.Text != "" || len(t.reply.Tools) > 0) {
+	if t.recorded && (t.reply.Text != "" || len(t.reply.Tools) > 0 || len(t.reply.Attachments) > 0) {
 		err = errors.Join(err, h.record(t, t.reply))
 	}
 	if t.detached {
@@ -537,6 +549,7 @@ func (h *Harness) run(t *turn) {
 		t.err = errors.Join(t.err, e)
 	}
 	h.completeJobLocked(t)
+	h.deliverRoomReportsLocked(t)
 	close(t.done)
 	h.cleanCanceledJobsLocked()
 	h.nextLocked(t.bot.ID)
@@ -557,14 +570,6 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 	b, err := h.Bot(t.bot.ID)
 	if err != nil {
 		return in, nil, err
-	}
-	if t.asker != "" || t.wake {
-		b.ApprovalMode = t.bot.ApprovalMode
-	}
-	switch b.ApprovalMode {
-	case "ask", "auto-edit", "full-auto":
-	default:
-		b.ApprovalMode = "ask"
 	}
 	t.bot = b
 	thread, err := h.Store.Thread(t.thread.ID)
@@ -604,7 +609,7 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 		t.reply.At = time.Now()
 	}
 	started := Update{BotID: b.ID, Reply: t.visibleReply(), Busy: true}
-	if !t.roomUserRecorded {
+	if t.hasPublicInput() {
 		started.User = clone(t.user)
 	}
 	if err = h.publishLocked(t, started); err != nil {
@@ -624,8 +629,8 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 	if err != nil {
 		return in, nil, err
 	}
-	in = driver.TurnInput{Text: messageText(t.user), Model: b.Model, Effort: b.Effort, Cursor: t.cursor(), Dir: dir, Settings: settings[b.Engine], ApprovalMode: b.ApprovalMode, Attachments: modelImages(t.user.Attachments), Steer: t.steer}
-	in.CanAskUser = t.user.From == "" && !t.revisit && (t.roomID == "" || len(t.mentionedMembers) == 1)
+	in = driver.TurnInput{Text: messageText(t.user), Model: b.Model, Effort: b.Effort, Cursor: t.cursor(), Dir: dir, Settings: settings[b.Engine], Attachments: modelImages(t.user.Attachments), Steer: t.steer}
+	in.CanAskUser = t.user.From == "" && !t.revisit
 	if t.roomID != "" || t.detached {
 		in.Cursor = ""
 	}
@@ -649,34 +654,19 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 	in.History = append(in.History, modelHistory(history, t, in.RoomReview)...)
 	if t.asker != "" && !t.wake {
 		audience := "Your answer goes back to " + t.askerName + ", not to the person."
-		if t.roomID != "" {
-			audience = "Your answer is visible to the group and goes back to " + t.askerName + "."
+		if t.roomID != "" && !t.internalRoomWork() {
+			audience = "Answer the original question directly in the shared channel. Your reply is the answer the group will see."
 		}
 		in.Text = fmt.Sprintf("%s, another of the person's bots, asks you this. %s\n\n%s", t.askerName, audience, t.user.Text)
 	}
-	in.Approve = func(ctx context.Context, req driver.ApprovalRequest) (driver.ApprovalDecision, error) {
-		return h.approval(ctx, t, req)
+	in.RequestInput = func(ctx context.Context, req driver.InputRequest) (driver.InputReply, error) {
+		return h.requestInput(ctx, t, req)
 	}
-	var revokes []func()
-	revoke := func() {
-		for _, rv := range revokes {
-			rv()
-		}
-	}
-	if h.hand != nil && b.Engine != "openai" {
-		srv, rv, e := h.hand.grant(t, true)
-		if e != nil {
-			return in, revoke, e
-		}
-		revokes = append(revokes, rv)
-		in.ApprovalMCP = srv
-		if t.depth <= 4 {
-			srv, rv, e = h.hand.grant(t, false)
-			if e != nil {
-				return in, revoke, e
-			}
-			revokes = append(revokes, rv)
-			in.MCP = srv
+	var revoke func()
+	if h.hand != nil && b.Engine != "openai" && t.depth <= 4 {
+		in.MCP, revoke, err = h.hand.grant(t)
+		if err != nil {
+			return in, nil, err
 		}
 	}
 	in.System = h.persona(b, in.MCP != nil)
@@ -696,15 +686,13 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 		}
 		if t.round != nil {
 			in.System += "\nThis conversation is shared with the room. Decide for yourself whether to respond as " + b.Name + ". Reply when addressed or when you have a useful contribution. Consider what others already said. When you have nothing to add, use no tools and output exactly " + roomPass + "."
-			if len(t.mentionedMembers) != 1 {
-				in.System += "\nWhen you need a specific teammate to check a result or answer a question, begin your reply with @ and their name or @{id}. When the problem is resolved, give the group the conclusion."
-			}
+			in.System += "\nYou may address another channel member by starting a reply with @ and their name or @{id}. When the problem is resolved, give the group the conclusion."
 		}
-		if len(t.mentionedMembers) > 0 {
-			in.System += "\nThe user addressed you. Answer your part in this room, taking previous replies into account. Only the addressed members may participate."
+		if t.addressed {
+			in.System += "\nThe user addressed you first. When asked to involve a teammate, contact that channel member directly."
 		}
-		if in.MCP != nil && len(t.mentionedMembers) != 1 {
-			in.System += "\nUse ask_bot to delegate to a channel member. It returns a receipt immediately; finish the turn without polling. You will be resumed when the result arrives."
+		if in.MCP != nil {
+			in.System += "\nUse ask_bot for a direct question to a channel member, including teammates named without @. Finish silently after acceptance. On an ordinary group question the teammate answers the group directly. For nested work, a batch, or an acceptance criterion, the reports return to the coordinating teammate for synthesis."
 		}
 		scope = t.roomID
 	} else if b.Primary && t.thread.AskerID == "" && t.asker == "" {
@@ -713,6 +701,14 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 			return in, revoke, err
 		}
 		in.System += context
+	}
+	if t.wake {
+		source := t.delivery.source
+		for source.delivery != nil {
+			source = source.delivery.source
+		}
+		in.History = append(in.History, driver.HistoryMessage{Role: "user", Text: messageText(source.user) + "\n\nDelegation records:\n" + t.reportDetails, Attachments: modelImages(source.user.Attachments)})
+		in.System += "\n" + handoffResultInstruction
 	}
 	memories, e := h.Store.RecallForTurn(b.ID, scope, t.user.Text)
 	if e != nil {
@@ -740,6 +736,9 @@ func (h *Harness) emit(t *turn, e driver.Event) {
 	case driver.EvBreak:
 		t.brk = t.text.Len() > 0
 	case driver.EvText:
+		if t.awaitingRoomAnswer {
+			return
+		}
 		if e.Text != "" {
 			t.output = true
 		}
@@ -750,7 +749,7 @@ func (h *Harness) emit(t *turn, e driver.Event) {
 		t.text.WriteString(e.Text)
 		previous := t.reply.Text
 		t.reply.Text = t.text.String()
-		if t.round != nil && strings.HasPrefix(roomPass, strings.TrimSpace(t.reply.Text)) {
+		if t.round != nil && t.round.couldRepeat(t.reply.Text) {
 			t.reply.Text = ""
 			return
 		}
@@ -767,12 +766,9 @@ func (h *Harness) emit(t *turn, e driver.Event) {
 	h.publishLocked(t, Update{BotID: t.bot.ID, Reply: t.visibleReply(), Busy: true, Event: &e})
 }
 
-// Approvals, delegation and external tools have their own harness events.
+// Delegation and external tools have their own harness events.
 func handledTool(label string) bool {
 	name, _, _ := strings.Cut(label, ":")
-	if name == mcp.ApprovalToolName || name == mcp.ApprovalServer+"."+mcp.ToolApprove {
-		return true
-	}
 	tool, ok := strings.CutPrefix(name, mcp.ToolPrefix)
 	if !ok {
 		tool, ok = strings.CutPrefix(name, mcp.Server+".")

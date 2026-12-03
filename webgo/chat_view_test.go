@@ -148,15 +148,14 @@ type relay struct{}
 func (relay) Name() string   { return "relay" }
 func (relay) Binary() string { return "" }
 func (relay) Run(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
-	if strings.HasPrefix(in.Text, "Handoff completed by ") {
-		_, result, ok := strings.Cut(in.Text, "\n\n")
-		if !ok || result == "" {
+	if strings.Contains(in.System, "Use the teammate results below to answer the original request.") {
+		if in.Text == "" {
 			return errors.New("handoff completion has no result")
 		}
 		if in.MCP == nil {
 			return errors.New("handoff completion has no tools for requesting rework")
 		}
-		emit(driver.Event{Kind: driver.EvText, Text: "Bo said: " + result})
+		emit(driver.Event{Kind: driver.EvText, Text: "Bo said: " + in.Text})
 		return nil
 	}
 	if in.MCP == nil {

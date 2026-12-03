@@ -20,11 +20,6 @@ export interface Action {
   ref?: string;
 }
 
-export interface ApprovalDecision {
-  outcome: string;
-  answer?: string;
-}
-
 export interface Attachment {
   name: string;
   mime: string;
@@ -38,7 +33,6 @@ export interface Bot {
   hidden?: boolean;
   avatar?: string;
   effort?: string;
-  approval_mode?: string;
   id: string;
   name: string;
   engine: string;
@@ -103,6 +97,11 @@ export interface Expectation {
   kind: string;
   value: string;
   timeout_ms?: number;
+}
+
+export interface InputReply {
+  outcome: string;
+  answer?: string;
 }
 
 export interface Memory {
@@ -185,7 +184,7 @@ export interface WebAction {
   bot: Bot;
   room: Room;
   memory: Memory;
-  decision: ApprovalDecision;
+  decision: InputReply;
   settings: Record<string, EngineSettings>;
   provider?: ProviderChange;
   routing: DecisionSettings;

@@ -13,8 +13,7 @@ import (
 	"time"
 )
 
-// This subprocess speaks RPC interactively: it will not produce a completion
-// until it has received a prompt and the matching permission response.
+// This test process speaks Pi RPC without installing a bqbot extension.
 func TestPiRPCHelperProcess(t *testing.T) {
 	if os.Getenv("BQBOT_PI_RPC_HELPER") != "1" {
 		return
@@ -36,10 +35,7 @@ func TestPiRPCHelperProcess(t *testing.T) {
 	json.NewEncoder(log).Encode(entry)
 	for i, arg := range os.Args {
 		if arg == "--extension" && i+1 < len(os.Args) && os.Args[i+1] != "builtin:mcp" {
-			b, err := os.ReadFile(os.Args[i+1])
-			if err != nil || !strings.Contains(string(b), `pi.on("tool_call"`) {
-				os.Exit(3)
-			}
+			os.Exit(3)
 		}
 	}
 	out := json.NewEncoder(os.Stdout)
@@ -48,9 +44,7 @@ func TestPiRPCHelperProcess(t *testing.T) {
 	} else if mode == "invalid-notification" {
 		out.Encode(map[string]any{"type": "extension_ui_request", "method": "notify", "message": map[string]any{"unexpected": true}})
 	} else if mode == "extension-error" {
-		out.Encode(map[string]any{"type": "extension_error", "error": "could not load approval extension"})
-	} else {
-		out.Encode(map[string]any{"type": "extension_ui_request", "method": "notify", "message": "bqbot.approval.ready.v1"})
+		out.Encode(map[string]any{"type": "extension_error", "error": "could not load MCP extension"})
 	}
 	reader := bufio.NewScanner(os.Stdin)
 	for reader.Scan() {
@@ -84,11 +78,9 @@ func TestPiRPCHelperProcess(t *testing.T) {
 			if mode == "cancel" || mode == "steer" || mode == "parallel" {
 				continue
 			}
-			out.Encode(map[string]any{"type": "extension_ui_request", "id": "tool-1", "method": "confirm", "title": "bqbot.tool.v1", "message": `{"kind":"tool","tool":"write","input":{"path":"a.txt","content":"hi"}}`})
-		case "extension_ui_response":
-			out.Encode(map[string]any{"type": "message_update", "message": map[string]any{"role": "assistant", "content": []any{}}, "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": fmt.Sprint(request["confirmed"])}})
+			out.Encode(map[string]any{"type": "message_update", "message": map[string]any{"role": "assistant", "content": []any{}}, "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": "done"}})
 			if mode == "message-events" {
-				out.Encode(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": fmt.Sprint(request["confirmed"])}}, "stopReason": "stop"}})
+				out.Encode(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "done"}}, "stopReason": "stop"}})
 			}
 			out.Encode(map[string]any{"type": "agent_settled"})
 		case "steer":
@@ -119,27 +111,27 @@ func piRPCFake(t *testing.T, mode string) (string, string, string) {
 	return bin, dir, log
 }
 
-func TestPiRPCApprovalImagesEffortResume(t *testing.T) {
+func TestPiRPCImagesEffortResumeWithoutApprovalExtension(t *testing.T) {
 	bin, dir, log := piRPCFake(t, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var events []Event
-	var seen ApprovalRequest
+	var seen InputRequest
 	err := (&Pi{Bin: "does-not-exist"}).Run(ctx, TurnInput{
 		Dir: dir, Text: "hello", Cursor: "p1", Model: "openai/gpt-5", Effort: "high", Settings: EngineSettings{Path: bin},
 		Attachments: []Attachment{{MIME: "image/png", Data: "aGk="}},
-		Approve: func(_ context.Context, req ApprovalRequest) (ApprovalDecision, error) {
+		RequestInput: func(_ context.Context, req InputRequest) (InputReply, error) {
 			seen = req
-			return ApprovalDecision{Outcome: "allow"}, nil
+			return InputReply{Outcome: "allow"}, nil
 		},
 	}, func(ev Event) { events = append(events, ev) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seen.Kind != "tool" || seen.Tool != "write" || seen.ID != "tool-1" || !strings.Contains(string(seen.Input), "a.txt") {
+	if seen.Kind != "" {
 		t.Fatalf("approval: %+v", seen)
 	}
-	if text(events) != "true" {
+	if text(events) != "done" {
 		t.Fatalf("events: %+v", events)
 	}
 	b, err := os.ReadFile(log)
@@ -158,15 +150,13 @@ func TestPiRPCMessageEvents(t *testing.T) {
 	approvals := 0
 	events, err := collect(t, &Pi{Bin: bin}, TurnInput{
 		Dir: dir, Text: "hello",
-		Approve: func(_ context.Context, req ApprovalRequest) (ApprovalDecision, error) {
+		RequestInput: func(_ context.Context, req InputRequest) (InputReply, error) {
 			approvals++
-			if req.Kind != "tool" || req.Tool != "write" {
-				t.Errorf("approval: %+v", req)
-			}
-			return ApprovalDecision{Outcome: "allow"}, nil
+			t.Errorf("unexpected question: %+v", req)
+			return InputReply{Outcome: "allow"}, nil
 		},
 	})
-	if err != nil || text(events) != "true" || approvals != 1 {
+	if err != nil || text(events) != "done" || approvals != 0 {
 		t.Fatalf("events=%v approvals=%d error=%v", events, approvals, err)
 	}
 	breaks := 0
@@ -182,8 +172,8 @@ func TestPiRPCMessageEvents(t *testing.T) {
 
 func TestPiRPCMissingApprovalDenies(t *testing.T) {
 	bin, dir, _ := piRPCFake(t, "")
-	events, err := collect(t, &Pi{Bin: bin}, TurnInput{Dir: dir, Text: "hello", ApprovalMode: "full-auto"})
-	if err != nil || text(events) != "false" {
+	events, err := collect(t, &Pi{Bin: bin}, TurnInput{Dir: dir, Text: "hello"})
+	if err != nil || text(events) != "done" {
 		t.Fatalf("events=%v error=%v", events, err)
 	}
 }
@@ -285,24 +275,25 @@ func TestPiRPCImagesValidateBeforeLaunch(t *testing.T) {
 func TestPiRPCMalformedConfirmFailsClosed(t *testing.T) {
 	for _, body := range []string{`{`, `{}`, `{"kind":"tool","tool":"read"}`, `{"kind":"tool","tool":"read","input":null}`, `{"kind":"tool","tool":"read","input":[]}`} {
 		called := false
-		response := piApprovalResponse(context.Background(), func(context.Context, ApprovalRequest) (ApprovalDecision, error) {
+		response := piInputResponse(context.Background(), func(context.Context, InputRequest) (InputReply, error) {
 			called = true
-			return ApprovalDecision{Outcome: "allow"}, nil
+			return InputReply{Outcome: "allow"}, nil
 		}, piRPCMessage{ID: "p", Method: "confirm", Title: "bqbot.tool.v1", Message: body})
 		if called || response["confirmed"] != false {
 			t.Fatalf("malformed approval %q: called=%v response=%v", body, called, response)
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	response := piApprovalResponse(ctx, func(context.Context, ApprovalRequest) (ApprovalDecision, error) {
-		cancel()
-		return ApprovalDecision{Outcome: "allow"}, nil
+	defer cancel()
+	response := piInputResponse(ctx, func(context.Context, InputRequest) (InputReply, error) {
+		t.Error("unexpected confirmation")
+		return InputReply{Outcome: "allow"}, nil
 	}, piRPCMessage{ID: "p", Method: "confirm", Title: "bqbot.tool.v1", Message: `{"kind":"tool","tool":"read","input":{}}`})
 	if response["confirmed"] != false {
 		t.Fatalf("cancelled approval allowed: %v", response)
 	}
-	response = piApprovalResponse(context.Background(), func(context.Context, ApprovalRequest) (ApprovalDecision, error) {
-		return ApprovalDecision{Outcome: "allow"}, nil
+	response = piInputResponse(context.Background(), func(context.Context, InputRequest) (InputReply, error) {
+		return InputReply{Outcome: "allow"}, nil
 	}, piRPCMessage{ID: "p", Method: "confirm", Title: "unknown permission request"})
 	if response["confirmed"] != false {
 		t.Fatalf("unknown confirmation auto-approved: %v", response)
@@ -321,12 +312,12 @@ func TestPiRPCQuestionAndUnknownRequests(t *testing.T) {
 	} {
 		t.Run(tc.method+tc.outcome+tc.answer, func(t *testing.T) {
 			called := false
-			resp := piApprovalResponse(context.Background(), func(_ context.Context, req ApprovalRequest) (ApprovalDecision, error) {
+			resp := piInputResponse(context.Background(), func(_ context.Context, req InputRequest) (InputReply, error) {
 				called = true
 				if req.Kind != "question" || req.Question != "Question?" {
 					t.Fatalf("request=%+v", req)
 				}
-				return ApprovalDecision{Outcome: tc.outcome, Answer: tc.answer}, nil
+				return InputReply{Outcome: tc.outcome, Answer: tc.answer}, nil
 			}, piRPCMessage{ID: "q1", Method: tc.method, Title: "Question?", Options: []string{"yes", "no"}})
 			if called != tc.called || resp["value"] != tc.value {
 				t.Fatalf("called=%v response=%v", called, resp)

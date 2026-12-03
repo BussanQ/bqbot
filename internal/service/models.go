@@ -50,11 +50,11 @@ func (s *Server) modelRoutes(mux *http.ServeMux) {
 		result(w, catalog, nil)
 	})
 	mux.HandleFunc("PUT /v1/bots/{bot}/model-options", func(w http.ResponseWriter, r *http.Request) {
-		var options store.Bot
+		var options botProfileInput
 		if !decode(w, r, &options) {
 			return
 		}
-		err := s.h.UpdateModelOptions(r.PathValue("bot"), options, func(b store.Bot) error {
+		err := s.h.UpdateModelOptions(r.PathValue("bot"), options.Bot, func(b store.Bot) error {
 			settings, err := s.h.Store.EffectiveSettings()
 			if err != nil {
 				return err

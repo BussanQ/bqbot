@@ -2,30 +2,27 @@ package driver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 )
 
-// ApprovalRequest asks the person to authorize a tool or answer a question.
-type ApprovalRequest struct {
-	BotID     string          `json:"bot_id,omitempty"`     // issuing bot, assigned by the harness
-	MessageID string          `json:"message_id,omitempty"` // user message that initiated this work
-	ID        string          `json:"id"`
-	Kind      string          `json:"kind"` // tool, question or takeover
-	Tool      string          `json:"tool,omitempty"`
-	Input     json.RawMessage `json:"input,omitempty"`
-	Question  string          `json:"question,omitempty"`
-	Target    string          `json:"target,omitempty"` // workspace tab for human takeover
-	Options   []string        `json:"options,omitempty"`
+// InputRequest asks the person a question or offers them a browser takeover.
+type InputRequest struct {
+	BotID     string   `json:"bot_id,omitempty"`     // issuing bot, assigned by the harness
+	MessageID string   `json:"message_id,omitempty"` // user message that initiated this work
+	ID        string   `json:"id"`
+	Kind      string   `json:"kind"` // question or takeover
+	Question  string   `json:"question,omitempty"`
+	Target    string   `json:"target,omitempty"` // workspace tab for human takeover
+	Options   []string `json:"options,omitempty"`
 }
 
-// ApprovalDecision is a single-use answer to an approval request.
-type ApprovalDecision struct {
-	Outcome string `json:"outcome"` // allow, deny, answer
+// InputReply answers or dismisses one pending human request.
+type InputReply struct {
+	Outcome string `json:"outcome"` // answer or deny
 	Answer  string `json:"answer,omitempty"`
 }
 
-type ApproveFunc func(context.Context, ApprovalRequest) (ApprovalDecision, error)
+type RequestInputFunc func(context.Context, InputRequest) (InputReply, error)
 
 // Attachment stores validated image or opaque file bytes as base64.
 type Attachment struct {

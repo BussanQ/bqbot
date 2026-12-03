@@ -45,7 +45,6 @@ type acpConnection struct {
 	ctx       context.Context
 	input     io.Writer
 	output    *bufio.Scanner
-	in        TurnInput
 	emit      func(Event)
 	seq       int
 	stream    bool
@@ -104,12 +103,6 @@ func (c *acpConnection) incoming(msg acpMessage) error {
 			return c.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32601, "message": "Client method is not supported"}})
 		}
 		var p struct {
-			ToolCall struct {
-				ID       string          `json:"toolCallId"`
-				Title    string          `json:"title"`
-				Kind     string          `json:"kind"`
-				RawInput json.RawMessage `json:"rawInput"`
-			} `json:"toolCall"`
 			Options []struct {
 				ID   string `json:"optionId"`
 				Kind string `json:"kind"`
@@ -118,35 +111,9 @@ func (c *acpConnection) incoming(msg acpMessage) error {
 		if err := json.Unmarshal(msg.Params, &p); err != nil {
 			return err
 		}
-		decision := ApprovalDecision{Outcome: "deny"}
-		// Permission is granted only for a known option and an explicit callback decision.
-		if c.in.Approve != nil {
-			tool := p.ToolCall.Title
-			if tool == "" {
-				tool = p.ToolCall.Kind
-			}
-			request := ApprovalRequest{ID: p.ToolCall.ID, Kind: "tool", Tool: tool, Input: p.ToolCall.RawInput}
-			answers := make(chan ApprovalDecision, 1)
-			go func() {
-				d, err := c.in.Approve(c.ctx, request)
-				if err != nil {
-					d = ApprovalDecision{Outcome: "deny"}
-				}
-				answers <- d
-			}()
-			select {
-			case <-c.ctx.Done():
-				return c.ctx.Err()
-			case decision = <-answers:
-			}
-		}
 		outcome := map[string]any{"outcome": "cancelled"}
-		want := "reject_once"
-		if decision.Outcome == "allow" {
-			want = "allow_once"
-		}
 		for _, option := range p.Options {
-			if option.Kind == want && option.ID != "" {
+			if option.Kind == "reject_once" && option.ID != "" {
 				outcome = map[string]any{"outcome": "selected", "optionId": option.ID}
 				break
 			}
@@ -256,7 +223,7 @@ func (d *Grok) Run(ctx context.Context, in TurnInput, emit func(Event)) error {
 	// Close pipes as soon as cancellation arrives, even if a child inherited stdout.
 	stopClosing := context.AfterFunc(ctx, func() { _ = stdout.Close(); _ = stdin.Close() })
 	defer stopClosing()
-	c := &acpConnection{ctx: ctx, input: stdin, output: bufio.NewScanner(stdout), in: in, emit: emit}
+	c := &acpConnection{ctx: ctx, input: stdin, output: bufio.NewScanner(stdout), emit: emit}
 	c.output.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	var initialized struct {
 		AgentCapabilities struct {

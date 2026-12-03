@@ -11,7 +11,7 @@ import (
 	"bqbot/internal/store"
 )
 
-func TestComputerServiceRequiresExplicitHostConsentAndInputConfirmation(t *testing.T) {
+func TestComputerServiceRunsConfiguredActionsWithoutConfirmation(t *testing.T) {
 	st, e := store.Open(t.TempDir())
 	if e != nil {
 		t.Fatal(e)
@@ -38,7 +38,8 @@ func TestComputerServiceRequiresExplicitHostConsentAndInputConfirmation(t *testi
 	}
 	_, e = api.ComputerAction(bot.ID, ComputerRequest{Action: computer.Action{Kind: "click", X: 1, Y: 1}})
 	var httpErr *HTTPError
-	if !errors.As(e, &httpErr) || httpErr.StatusCode != http.StatusForbidden {
+	// The configured mock address is offline. Input reaches the driver like a screenshot.
+	if e == nil || errors.As(e, &httpErr) && httpErr.StatusCode == http.StatusForbidden {
 		t.Fatal(e)
 	}
 	list, e := api.Computers()

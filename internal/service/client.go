@@ -204,9 +204,9 @@ func (c *Client) SubmitChat(scope, id string, in harness.ChatInput) (v store.Mes
 // Stop asks the harness to cancel the bot's work.
 func (c *Client) Stop(id string) error { return c.do("POST", botPath(id)+"/stop", struct{}{}, nil) }
 
-// Approve resolves a pending approval once; stale or duplicate decisions conflict.
-func (c *Client) Approve(botID, id string, d driver.ApprovalDecision) error {
-	return c.do("POST", botPath(botID)+"/approvals/"+url.PathEscape(id), d, nil)
+// AnswerInput answers a pending question or browser takeover once.
+func (c *Client) AnswerInput(botID, id string, d driver.InputReply) error {
+	return c.do("POST", botPath(botID)+"/inputs/"+url.PathEscape(id), d, nil)
 }
 
 // Settings returns engine configuration with environment variable names only.

@@ -54,7 +54,7 @@ func Connect() (*service.Client, error) {
 }
 
 // Execute returns 0 on success, 1 on runtime failure, 2 on usage/validation,
-// 3 when approval is needed, 124 on timeout and 130 on cancellation.
+// 3 when human input is needed, 124 on timeout and 130 on cancellation.
 func Execute(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) int {
 	api, err := Connect()
 	if err != nil {
@@ -227,7 +227,7 @@ func ExecuteWithClient(ctx context.Context, args []string, in io.Reader, out, st
 	switch v.Status {
 	case "completed":
 		return 0
-	case "approval_required":
+	case "input_required", "approval_required": // older services used approval_required
 		return 3
 	case "timeout":
 		return 124

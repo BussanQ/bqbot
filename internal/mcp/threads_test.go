@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 )
 
@@ -34,7 +33,7 @@ func TestThreadToolProtocolHTTP(t *testing.T) {
 	}))
 	defer srv.Close()
 	backend := &HTTPBackend{URL: srv.URL, Token: "scoped"}
-	tools := backendTools(backend)["tools"].([]any)
+	tools := toolList["tools"].([]any)
 	if len(tools) != len(Tools) {
 		t.Fatalf("tool list %+v", tools)
 	}
@@ -62,16 +61,5 @@ func TestThreadToolProtocolHTTP(t *testing.T) {
 	invalidThread := call(context.Background(), backend, json.RawMessage(`{"name":"ask_bot","arguments":{"name":"Bo","question":"New topic","thread":"unknown"}}`))
 	if invalidThread["isError"] != true {
 		t.Fatal("invalid thread selector accepted")
-	}
-	backend.ApprovalOnly = true
-	for _, name := range []string{ToolThreads, ToolCloseThread, ToolRoomTargets} {
-		params, _ := json.Marshal(map[string]any{"name": name, "arguments": map[string]string{"thread_id": "thread"}})
-		if result := call(context.Background(), backend, params); result["isError"] != true {
-			t.Fatalf("approval grant accepted %s", name)
-		}
-	}
-	data, _ := json.Marshal(backendTools(backend))
-	if strings.Contains(string(data), ToolThreads) {
-		t.Fatal("approval scope exposed thread tools")
 	}
 }

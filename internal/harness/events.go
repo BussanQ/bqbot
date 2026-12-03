@@ -119,6 +119,15 @@ func (h *Harness) Snapshot() []Update {
 // conversation update. Persistence failures cancel the turn and are sent
 // as explicit Error updates (the failing storage cannot persist that notice).
 func (h *Harness) publishLocked(t *turn, u Update) error {
+	if t.internalRoomWork() {
+		if u.Event != nil {
+			return nil
+		}
+		if u.Reply != nil {
+			u.Reply = t.visibleReply()
+		}
+		u.Err = nil
+	}
 	h.sequence++
 	u.Sequence = h.sequence
 	u.RunID = t.reply.ID
@@ -233,7 +242,6 @@ func copyUpdate(u Update) Update {
 	}
 	if u.Approval != nil {
 		a := *u.Approval
-		a.Input = append([]byte(nil), a.Input...)
 		a.Options = append([]string(nil), a.Options...)
 		u.Approval = &a
 	}

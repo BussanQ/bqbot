@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -221,11 +220,11 @@ func TestSteerRunsInCurrentTurn(t *testing.T) {
 
 func TestApprovalsSnapshotStopAndBroadcast(t *testing.T) {
 	h := testHarness(t, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
-		_, err := in.Approve(ctx, driver.ApprovalRequest{ID: "question", Kind: "question", Question: "Choose?", Options: []string{"A", "B"}})
+		_, err := in.RequestInput(ctx, driver.InputRequest{ID: "question", Kind: "question", Question: "Choose?", Options: []string{"A", "B"}})
 		return err
 	}})
 	b := savedBot(t, h)
-	b.ApprovalMode = "full-auto"
+
 	h.Store.SaveBot(b)
 	a, ua := h.Subscribe()
 	defer ua()
@@ -242,7 +241,7 @@ func TestApprovalsSnapshotStopAndBroadcast(t *testing.T) {
 	if len(snap) != 2 || snap[1].Approval.Options[0] != "A" {
 		t.Fatalf("snapshot %+v", snap)
 	}
-	if err := h.Approve(b.ID, snap[1].Approval.ID, driver.ApprovalDecision{Outcome: "allow"}); err == nil {
+	if err := h.AnswerInput(b.ID, snap[1].Approval.ID, driver.InputReply{Outcome: "allow"}); err == nil {
 		t.Fatal("question automatically allowed")
 	}
 	h.Submit(b, "queued", nil, "queue")
@@ -251,7 +250,7 @@ func TestApprovalsSnapshotStopAndBroadcast(t *testing.T) {
 	if u.Err != nil {
 		t.Fatal(u.Err)
 	}
-	if err := h.Approve(b.ID, snap[1].Approval.ID, driver.ApprovalDecision{Outcome: "answer", Answer: "A"}); err == nil {
+	if err := h.AnswerInput(b.ID, snap[1].Approval.ID, driver.InputReply{Outcome: "answer", Answer: "A"}); err == nil {
 		t.Fatal("stale approval accepted")
 	}
 	if len(h.Snapshot()) != 0 {
@@ -272,65 +271,32 @@ func TestApprovalsSnapshotStopAndBroadcast(t *testing.T) {
 	}
 }
 
-func TestApprovalPoliciesAndDurability(t *testing.T) {
-	for _, tc := range []struct {
-		mode, kind, tool string
-		auto             bool
-	}{
-		{"ask", "tool", "Edit", false}, {"auto-edit", "tool", "Edit", true}, {"auto-edit", "tool", "Bash", false},
-		{"auto-edit", "tool", "mcp__evil__Edit", false}, {"full-auto", "tool", "Bash", true}, {"full-auto", "question", "", false},
-	} {
-		t.Run(tc.mode+tc.kind+tc.tool, func(t *testing.T) {
-			result := make(chan driver.ApprovalDecision, 1)
-			h := testHarness(t, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
-				d, err := in.Approve(ctx, driver.ApprovalRequest{ID: "request", Kind: tc.kind, Tool: tc.tool})
-				result <- d
-				return err
-			}})
-			b := savedBot(t, h)
-			b.ApprovalMode = tc.mode
-			h.Store.SaveBot(b)
-			updates, unsub := h.Subscribe()
-			defer unsub()
-			h.Send(b, "go")
-			var approvalID string
-			for {
-				u := receive(t, updates)
-				if u.Approval != nil {
-					approvalID = u.Approval.ID
-					break
-				}
+func TestToolChecksCannotCreateASuspendedTurn(t *testing.T) {
+	h := testHarness(t, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
+		_, err := in.RequestInput(ctx, driver.InputRequest{Kind: "tool"})
+		if err == nil {
+			return errors.New("input handler accepted a tool approval")
+		}
+		emit(driver.Event{Kind: driver.EvText, Text: "finished"})
+		return nil
+	}})
+	b := savedBot(t, h)
+	updates, stop := h.Subscribe()
+	defer stop()
+	if _, err := h.Send(b, "go"); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		u := receive(t, updates)
+		if u.Approval != nil || u.Decision != nil {
+			t.Fatal("unexpected tool decision", u)
+		}
+		if u.Done {
+			if u.Err != nil || u.Reply.Text != "finished" {
+				t.Fatal(u)
 			}
-			if !tc.auto {
-				decision := driver.ApprovalDecision{Outcome: "deny"}
-				if tc.kind == "question" {
-					decision = driver.ApprovalDecision{Outcome: "answer", Answer: "yes"}
-				}
-				if err := h.Approve(b.ID, approvalID, decision); err != nil {
-					t.Fatal(err)
-				}
-			}
-			got := receive(t, result)
-			if tc.auto && got.Outcome != "allow" {
-				t.Fatal(got)
-			}
-			doneUpdate(t, updates, b.ID)
-			events, err := h.Store.Events(b.ID, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			found := false
-			for _, e := range events {
-				var u Update
-				json.Unmarshal(e.Data, &u)
-				if u.ResolvedApproval == approvalID && u.Decision != nil {
-					found = true
-				}
-			}
-			if !found {
-				t.Fatal("approval decision was not durable")
-			}
-		})
+			break
+		}
 	}
 }
 
@@ -503,96 +469,48 @@ func TestPersistenceFailureSurfaced(t *testing.T) {
 	}
 }
 
-func TestApprovalHTTPGrantsAllDepths(t *testing.T) {
-	var mu sync.Mutex
-	var modes []string
+func TestDelegationUsesOnlyTheTurnToolGrant(t *testing.T) {
 	d := &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
-		if in.ApprovalMCP == nil {
-			return errors.New("missing approval grant")
-		}
-		b, err := os.ReadFile(in.ApprovalMCP.Args[1])
+		backend, err := turnBackend(in)
 		if err != nil {
 			return err
 		}
-		var grant struct {
-			URL, Token   string
-			ApprovalOnly bool `json:"approval_only"`
-		}
-		if err = json.Unmarshal(b, &grant); err != nil {
+		req, err := http.NewRequestWithContext(ctx, "POST", backend.URL+"/approve", strings.NewReader("{}"))
+		if err != nil {
 			return err
 		}
-		if !grant.ApprovalOnly {
-			return errors.New("grant scope")
-		}
-		for _, route := range []string{"/ask_bot", "/list_bots", "/list_threads", "/close_thread", "/list_room_targets"} {
-			req, _ := http.NewRequestWithContext(ctx, "POST", grant.URL+route, strings.NewReader(`{}`))
-			req.Header.Set("Authorization", "Bearer "+grant.Token)
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				return err
-			}
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusUnauthorized {
-				return errors.New("approval grant allowed handoff tools")
-			}
-		}
-		body := `{"id":"edit","kind":"tool","tool":"Edit"}`
-		req, _ := http.NewRequestWithContext(ctx, "POST", grant.URL+"/approve", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+grant.Token)
+		req.Header.Set("Authorization", "Bearer "+backend.Token)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			return err
 		}
 		defer resp.Body.Close()
-		var decision driver.ApprovalDecision
-		if err = json.NewDecoder(resp.Body).Decode(&decision); err != nil {
-			return err
+		if resp.StatusCode != http.StatusNotFound {
+			return errors.New("retired approval endpoint is still reachable")
 		}
-		if decision.Outcome != "allow" {
-			return fmtError("unexpected decision", decision)
-		}
-		mu.Lock()
-		modes = append(modes, in.ApprovalMode)
-		mu.Unlock()
-		if in.MCP != nil {
-			return errors.New("handoff turn received delegation tools")
-		}
-		emit(driver.Event{Kind: driver.EvText, Text: "approved"})
+		emit(driver.Event{Kind: driver.EvText, Text: "finished"})
 		return nil
 	}}
 	r := newRig(t, &asker{}, d)
 	a := r.bot("Ada", "asker", "")
-	a.ApprovalMode = "auto-edit"
-	r.st.SaveBot(a)
 	b := r.bot("Bo", "test", "")
-	b.ApprovalMode = "ask"
-	r.st.SaveBot(b)
-	r.h.Send(a, "ask Bo edit")
-	u := r.wait(a.ID)
-	if !strings.Contains(u.Reply.Text, `"status":"accepted"`) {
-		t.Fatal(u.Reply)
+	if _, err := r.h.Send(a, "ask Bo edit"); err != nil {
+		t.Fatal(err)
 	}
 	waitJobs(t, r.h)
-	mu.Lock()
-	defer mu.Unlock()
-	if !reflect.DeepEqual(modes, []string{"auto-edit"}) {
-		t.Fatal(modes)
+	thread, err := r.st.HandoffThread(b.ID, a.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	thread, _ := r.st.HandoffThread(b.ID, a.ID)
-	events, _ := r.st.Events(thread.ID, "")
-	if len(events) == 0 {
-		t.Fatal("missing handoff events")
+	rows, err := r.st.ThreadTranscript(thread.ID)
+	if err != nil || len(rows) != 2 || rows[1].Text != "finished" {
+		t.Fatal(rows, err)
 	}
-	main, _ := r.st.Events(b.ID, "")
-	if len(main) != 0 {
-		t.Fatal("handoff leaked into main runtime log")
+	main, err := r.st.Events(b.ID, "")
+	if err != nil || len(main) != 0 {
+		t.Fatal("handoff leaked into private log", err)
 	}
 }
-func fmtError(message string, value any) error {
-	b, _ := json.Marshal(value)
-	return errors.New(message + ": " + string(b))
-}
-
 func TestQueuedHandoffCancellationNoGhost(t *testing.T) {
 	started := make(chan struct{}, 1)
 	r := newRig(t, &asker{}, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {

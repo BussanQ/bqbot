@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,12 +30,7 @@ type handoff struct {
 	url  string
 	srv  *http.Server
 	mu   sync.Mutex
-	turn map[[32]byte]grantTurn // by sha256 of the token
-}
-
-type grantTurn struct {
-	turn         *turn
-	approvalOnly bool
+	turn map[[32]byte]*turn // by sha256 of the token
 }
 
 // Listen starts the handoff endpoint on 127.0.0.1, so the bots' turns get
@@ -48,13 +44,12 @@ func (h *Harness) Listen(exe string) error {
 	if err != nil {
 		return err
 	}
-	hd := &handoff{h: h, exe: exe, url: "http://" + ln.Addr().String(), turn: map[[32]byte]grantTurn{}}
+	hd := &handoff{h: h, exe: exe, url: "http://" + ln.Addr().String(), turn: map[[32]byte]*turn{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /list_bots", hd.serveList)
 	mux.HandleFunc("POST /ask_bot", hd.serveAsk)
 	mux.HandleFunc("POST /coordinate_bots", hd.serveCoordinate)
 	mux.HandleFunc("POST /assignment_status", hd.serveAssignmentStatus)
-	mux.HandleFunc("POST /approve", hd.serveApprove)
 	mux.HandleFunc("POST /list_threads", hd.serveThreads)
 	mux.HandleFunc("POST /close_thread", hd.serveCloseThread)
 	mux.HandleFunc("POST /list_room_targets", hd.serveRoomTargets)
@@ -109,7 +104,7 @@ func (h *Harness) Close() error {
 
 // grant gives t a token, in a grant file only this user can read, and
 // returns the MCP server command for the turn and a func that revokes both.
-func (hd *handoff) grant(t *turn, approvalOnly bool) (*driver.MCPServer, func(), error) {
+func (hd *handoff) grant(t *turn) (*driver.MCPServer, func(), error) {
 	var b [32]byte
 	rand.Read(b[:])
 	token := hex.EncodeToString(b[:])
@@ -117,11 +112,7 @@ func (hd *handoff) grant(t *turn, approvalOnly bool) (*driver.MCPServer, func(),
 	if err != nil {
 		return nil, nil, err
 	}
-	err = json.NewEncoder(f).Encode(struct {
-		URL          string `json:"url"`
-		Token        string `json:"token"`
-		ApprovalOnly bool   `json:"approval_only"`
-	}{hd.url, token, approvalOnly})
+	err = json.NewEncoder(f).Encode(mcp.Grant{URL: hd.url, Token: token})
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -131,7 +122,7 @@ func (hd *handoff) grant(t *turn, approvalOnly bool) (*driver.MCPServer, func(),
 	}
 	key := sha256.Sum256([]byte(token))
 	hd.mu.Lock()
-	hd.turn[key] = grantTurn{t, approvalOnly}
+	hd.turn[key] = t
 	hd.mu.Unlock()
 	var once sync.Once
 	revoke := func() {
@@ -146,7 +137,7 @@ func (hd *handoff) grant(t *turn, approvalOnly bool) (*driver.MCPServer, func(),
 }
 
 // caller is the turn whose token the request bears, nil for none.
-func (hd *handoff) caller(r *http.Request, approval bool) *turn {
+func (hd *handoff) caller(r *http.Request) *turn {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || token == "" {
 		return nil
@@ -154,10 +145,10 @@ func (hd *handoff) caller(r *http.Request, approval bool) *turn {
 	hd.mu.Lock()
 	defer hd.mu.Unlock()
 	g := hd.turn[sha256.Sum256([]byte(token))]
-	if g.turn == nil || g.turn.ctx.Err() != nil || g.approvalOnly != approval {
+	if g == nil || g.ctx.Err() != nil {
 		return nil
 	}
-	return g.turn
+	return g
 }
 
 func reply(w http.ResponseWriter, code int, text string, err error) {
@@ -171,7 +162,7 @@ func reply(w http.ResponseWriter, code int, text string, err error) {
 }
 
 func (hd *handoff) serveList(w http.ResponseWriter, r *http.Request) {
-	from := hd.caller(r, false)
+	from := hd.caller(r)
 	if from == nil {
 		reply(w, http.StatusUnauthorized, "", errors.New("this turn may not use the bqbot tools"))
 		return
@@ -203,7 +194,7 @@ func (hd *handoff) serveList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (hd *handoff) serveAsk(w http.ResponseWriter, r *http.Request) {
-	from := hd.caller(r, false)
+	from := hd.caller(r)
 	if from == nil {
 		reply(w, http.StatusUnauthorized, "", errors.New("this turn may not use the bqbot tools"))
 		return
@@ -230,7 +221,11 @@ func (h *Harness) ask(ctx context.Context, from *turn, name, question string) (s
 	if strings.TrimSpace(question) == "" {
 		return "", errors.New("empty question")
 	}
-	target, err := h.botNamed(name)
+	bots, err := h.delegationTargets(from.roomID)
+	if err != nil {
+		return "", err
+	}
+	target, err := botNamed(bots, name)
 	if err != nil {
 		return "", err
 	}
@@ -284,7 +279,7 @@ func (h *Harness) cancelWork(t *turn) {
 	defer h.mu.Unlock()
 	t.cancel()
 	if h.running[t.reply.ID] == t {
-		h.cancelApprovalsLocked(t)
+		h.cancelInputsLocked(t)
 	} else {
 		h.cancelQueuedLocked(t)
 	}
@@ -317,32 +312,20 @@ func (h *Harness) waitCycleLocked(t, goal *turn, seen map[*turn]bool) bool {
 	return false
 }
 
-func (hd *handoff) serveApprove(w http.ResponseWriter, r *http.Request) {
-	t := hd.caller(r, true)
-	if t == nil {
-		reply(w, http.StatusUnauthorized, "", errors.New("this turn may not request approvals"))
-		return
+// delegationTargets limits name resolution to the members visible to this turn.
+func (h *Harness) delegationTargets(roomID string) ([]store.Bot, error) {
+	bots, err := h.Store.Bots()
+	if err != nil || roomID == "" {
+		return bots, err
 	}
-	var req driver.ApprovalRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-		reply(w, http.StatusBadRequest, "", err)
-		return
-	}
-	decision, err := hd.h.approval(r.Context(), t, req)
+	room, err := h.Store.Room(roomID)
 	if err != nil {
-		reply(w, http.StatusConflict, "", err)
-		return
+		return nil, err
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(decision)
+	return slices.DeleteFunc(bots, func(b store.Bot) bool { return !member(room, b.ID) }), nil
 }
 
-// botNamed finds a bot by its name, ignoring case and outer spaces.
-func (h *Harness) botNamed(name string) (store.Bot, error) {
-	bots, err := h.Store.Bots()
-	if err != nil {
-		return store.Bot{}, err
-	}
+func botNamed(bots []store.Bot, name string) (store.Bot, error) {
 	name = strings.TrimSpace(name)
 	for _, b := range bots {
 		if b.ID == name {
@@ -361,5 +344,5 @@ func (h *Harness) botNamed(name string) (store.Bot, error) {
 	case 1:
 		return found[0], nil
 	}
-	return store.Bot{}, fmt.Errorf("%d bots are named %q; ask the person to rename one", len(found), name)
+	return store.Bot{}, fmt.Errorf("%d bots are named %q; use the member ID from list_bots", len(found), name)
 }

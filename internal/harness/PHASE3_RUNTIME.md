@@ -9,11 +9,12 @@ Each bot admits four independent tasks across its private chat, rooms and delega
 
 MCP `ask_bot` dispatches asynchronously and returns JSON containing `status`,
 `thread_id`, `message_id`, and `target`. It never waits for the answer. The target
-inherits the caller's approval mode. Private delegation uses HandoffThread;
-channel delegation stays in the current channel using RoomThread. Successful
-or failed completion queues one follow-up in the original conversation. Both
-delegated and automatic follow-up turns lack delegation grants, preventing
-recursive wakes. A source turn may dispatch at most eight jobs. The old internal
+uses its own configured connections. Private delegation uses HandoffThread;
+channel delegation stays in the current channel using RoomThread. A direct
+channel handoff publishes the target's answer. For a batch, consult, or acceptance
+criterion, the source receives the reports together and publishes the synthesis.
+Private continuations and group reports are model inputs, never chat messages.
+A source turn may dispatch at most eight jobs. The old internal
 synchronous `ask` helper remains available but is not the MCP endpoint.
 
 Explicit stop cancels active/queued work and its dependent jobs. Close and
@@ -23,7 +24,7 @@ tracked until workers acknowledge cancellation. Removing a room member cancels
 its queued/running room work and related handoffs; prepare rechecks membership.
 In-flight Auto HTTP requests are canceled by stop/edit/delete/shutdown and
 cannot admit work afterward. Auto chooses an exact eligible member ID from a
-bounded OpenAI-compatible response to read first and otherwise falls back to the lead. A message with mentions schedules only the named members and scopes handoffs to those members. Without mentions, every member reads the shared transcript in turn and may silently pass. A new peer reply can wake an earlier reader once per user message.
+bounded OpenAI-compatible response to read first and otherwise falls back to the lead. Mentions select the first speakers. They can delegate to another room member. Without mentions, members read the shared transcript in turn and may silently pass. A direct peer question can call an earlier speaker back.
 
 ## Events and UI integration
 
@@ -31,14 +32,14 @@ The client methods in `internal/service/phase3_client.go` include scoped
 `StopThread(id)` and `StopRoom(id)`. Old main-chat methods remain available.
 
 - Route room events by `RoomID` first; otherwise use `ThreadID` (main equals
-  `BotID`). Use `BotID` to address approvals.
+  `BotID`). Use `BotID` to address user input requests.
 - `Metadata` signals a conversation/profile/memory/settings refresh. Optional
   `Bot`, `Thread`, and `Room` contain metadata when available. Refresh after
   deletion rather than treating a metadata event as a runtime stop.
-- FullSnapshot includes one private chat per bot, its delegated approvals, and rooms.
+- FullSnapshot includes one private chat per bot, its delegated user input requests, and rooms.
   A room may have a base snapshot plus per-speaker snapshots for active work
-  and approvals. Every projection contains all persisted and partial room
-  replies; replace messages by ID and merge approvals using the speaker BotID.
+  and user input requests. Every projection contains all persisted and partial room
+  replies; replace messages by ID and merge user input requests using the speaker BotID.
 - Channel messages identify speakers with `BotID`, `ThreadID`, and `From`.
   A shared user entry appears once in persisted room history; streaming events
   may repeat its ID for different target turns and must be deduplicated.

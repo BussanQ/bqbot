@@ -693,12 +693,6 @@ kbd {
   border-color: var(--accent);
   background: var(--accent-soft);
 }
-.agent-policy:has(> [hidden]) {
-  grid-template-columns: 1fr;
-}
-.agent-policy .form-field {
-  margin-top: 0;
-}
 .agent-profile-details {
   margin-top: 12px;
   border-top: 1px solid var(--line);

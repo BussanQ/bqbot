@@ -31,7 +31,7 @@ func TestPersonalAndGroupMemoryThroughTurnGrant(t *testing.T) {
 	}})
 	ada := coordinationBot(t, r, "ada")
 	bo := coordinationBot(t, r, "bo")
-	ada.ApprovalMode = "full-auto"
+
 	if err := r.h.SaveProfile(ada); err != nil {
 		t.Fatal(err)
 	}

@@ -290,14 +290,14 @@ func TestGroupQuestionsKeepTheirIssuingBot(t *testing.T) {
 	if err := a.api.SaveRoom(room); err != nil {
 		t.Fatal(err)
 	}
-	req := driver.ApprovalRequest{ID: "same-provider-id", Kind: "question"}
+	req := driver.InputRequest{ID: "same-provider-id", Kind: "question"}
 	rt := a.roomConversation(room.ID)
 	for _, sync := range []bool{false, true} {
 		a.fold(harness.Update{RoomID: room.ID, Sync: true})
 		for _, b := range []store.Bot{ada, bo} {
 			u := harness.Update{BotID: b.ID, RoomID: room.ID, Busy: true, Sync: sync}
 			if sync {
-				u.Approvals = []driver.ApprovalRequest{req}
+				u.Approvals = []driver.InputRequest{req}
 			} else {
 				u.Approval = &req
 			}

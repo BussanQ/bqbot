@@ -14,6 +14,57 @@ import (
 	"bqbot/internal/store"
 )
 
+func TestRoomRepeatedAnswersAreSuppressedPerRequest(t *testing.T) {
+	h := testHarness(t, &testDriver{run: func(_ context.Context, in driver.TurnInput, emit func(driver.Event)) error {
+		for _, part := range []string{"周五", "发布"} {
+			emit(driver.Event{Kind: driver.EvText, Text: part})
+		}
+		if in.Model == "c" {
+			emit(driver.Event{Kind: driver.EvText, Text: "，时间为 16 点。"})
+		}
+		return nil
+	}})
+	for _, id := range []string{"a", "b", "c"} {
+		if err := h.Store.SaveBot(store.Bot{ID: id, Name: id, Model: id, Engine: "test"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.SaveRoom(store.Room{ID: "team", Name: "Team", Members: []string{"a", "b", "c"}, LeadID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	events, stop := h.Subscribe()
+	defer stop()
+	for range 2 {
+		m, err := h.SendRoom("team", "哪天发布？", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitJobs(t, h)
+		rows, err := h.Store.RoomTranscript("team")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answers []string
+		for _, row := range rows {
+			if row.RequestID == m.ID && row.Role == "assistant" {
+				answers = append(answers, row.Text)
+			}
+		}
+		if !slices.Equal(answers, []string{"周五发布", "周五发布，时间为 16 点。"}) {
+			t.Fatal(answers)
+		}
+		for {
+			u := receive(t, events)
+			if u.BotID == "b" && (u.Reply != nil || u.Event != nil && u.Event.Kind == driver.EvText) {
+				t.Fatalf("duplicate streamed: %+v", u)
+			}
+			if u.Done && u.BotID == "c" {
+				break
+			}
+		}
+	}
+}
+
 func TestRoomDiscussionPeerRepliesAndSilentPass(t *testing.T) {
 	// Exercise the same streamed chat-completions path used by configured API bots.
 	type message struct{ Role, Content string }
@@ -72,22 +123,18 @@ func TestRoomDiscussionPeerRepliesAndSilentPass(t *testing.T) {
 	if err != nil || len(transcript) != 3 || transcript[1].From != "Bo" || transcript[2].From != "Ada" {
 		t.Fatalf("shared transcript %+v, %v", transcript, err)
 	}
-	// Bo spoke first, Cy passed, Ada answered Bo. Both previous readers
-	// get Ada's answer once, and the two passes end the round.
-	if got := len(requests); got != 5 {
+	// Bo spoke, Cy passed and Ada answered. Nobody is asked to restate it.
+	if got := len(requests); got != 3 {
 		t.Fatalf("got %d model calls", got)
 	}
-	for i, id := range []string{"bo", "cy", "ada", "bo", "cy"} {
+	for i, id := range []string{"bo", "cy", "ada"} {
 		req := <-requests
 		if req.Model != id || !strings.Contains(req.Messages[0].Content, roomPass) {
 			t.Fatalf("model request %d: %+v", i, req)
 		}
-		if i >= 3 && !slices.Contains(req.Messages, message{"user", "Ada: Friday works."}) {
-			t.Fatalf("earlier member missed later reply: %+v", req)
-		}
 	}
 	users, finished := 0, 0
-	for finished < 5 {
+	for finished < 3 {
 		u := receive(t, events)
 		if u.User != nil {
 			users++
@@ -202,7 +249,7 @@ func TestRoomPeerQuestionsReachPreviousSpeakers(t *testing.T) {
 	if err := h.SaveRoom(room); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.SendRoom(room.ID, "@ada @bo 核实库存", nil); err != nil {
+	if _, err := h.SendRoom(room.ID, "@ada 请找 bo 核实库存", nil); err != nil {
 		t.Fatal(err)
 	}
 	waitJobs(t, h)

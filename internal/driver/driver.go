@@ -46,16 +46,14 @@ type Event struct {
 // TurnInput is what a driver needs to run a turn.
 type TurnInput struct {
 	RoomReview   bool   // the triggering room message and subsequent peer replies are already in History
-	CanAskUser   bool   // this turn was directly addressed by the person
+	CanAskUser   bool   // the turn can ask the person for missing information
 	Text         string // the user's message
 	System       string // the bot's persona
 	Model        string // "" is the engine's default
 	Cursor       string // continuation from a previous EvSession, "" for a new session
 	Dir          string // working directory
 	Effort       string
-	ApprovalMode string // ask, auto-edit, full-auto
-	Approve      ApproveFunc
-	ApprovalMCP  *MCPServer
+	RequestInput RequestInputFunc
 	Attachments  []Attachment
 	History      []HistoryMessage
 	Steer        <-chan string

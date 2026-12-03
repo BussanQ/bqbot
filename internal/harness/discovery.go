@@ -18,7 +18,7 @@ func (hd *handoff) allowedTarget(from *turn, id string) bool {
 		return true
 	}
 	room, err := hd.h.Store.Room(from.roomID)
-	return err == nil && member(room, id) && from.acceptsRoomTarget(id)
+	return err == nil && member(room, id)
 }
 
 // A tool grant can see its bot's private threads, handoffs it asked for, and
@@ -33,7 +33,7 @@ func (hd *handoff) allowedThread(from *turn, t store.Thread) bool {
 	return t.RoomID == "" && (t.BotID == from.bot.ID || t.AskerID == from.bot.ID)
 }
 func (hd *handoff) serveThreads(w http.ResponseWriter, r *http.Request) {
-	from := hd.caller(r, false)
+	from := hd.caller(r)
 	if from == nil {
 		reply(w, 401, "", errors.New("invalid tool grant"))
 		return
@@ -63,13 +63,9 @@ func (hd *handoff) serveThreads(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, string(data), nil)
 }
 func (hd *handoff) serveCloseThread(w http.ResponseWriter, r *http.Request) {
-	from := hd.caller(r, false)
+	from := hd.caller(r)
 	if from == nil {
 		reply(w, 401, "", errors.New("invalid tool grant"))
-		return
-	}
-	if from.consult {
-		reply(w, 403, "", errors.New("consult cannot close threads"))
 		return
 	}
 	var req struct {
@@ -123,7 +119,7 @@ func (hd *handoff) serveCloseThread(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, "Thread closed.", err)
 }
 func (hd *handoff) serveRoomTargets(w http.ResponseWriter, r *http.Request) {
-	from := hd.caller(r, false)
+	from := hd.caller(r)
 	if from == nil {
 		reply(w, 401, "", errors.New("invalid tool grant"))
 		return

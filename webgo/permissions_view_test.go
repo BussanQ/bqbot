@@ -3,7 +3,6 @@ package webgo
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"image"
 	"image/png"
 	"io"
@@ -23,11 +22,11 @@ type approvalEngine struct{}
 func (*approvalEngine) Name() string   { return "approval" }
 func (*approvalEngine) Binary() string { return "" }
 func (*approvalEngine) Run(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
-	req := driver.ApprovalRequest{Kind: "tool", Tool: "Bash", Input: json.RawMessage(`{"command":"echo hello"}`)}
+	req := driver.InputRequest{Kind: "tool"}
 	if in.Text == "question" {
-		req = driver.ApprovalRequest{Kind: "question", Question: "Which branch?", Options: []string{"main", "develop"}}
+		req = driver.InputRequest{Kind: "question", Question: "Which branch?", Options: []string{"main", "develop"}}
 	}
-	decision, err := in.Approve(ctx, req)
+	decision, err := in.RequestInput(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -51,8 +50,8 @@ func pumpUntil(t *testing.T, tt *ui.Tester, posts chan func(), done func() bool)
 	}
 }
 
-func TestApprovalCardsOverHTTP(t *testing.T) {
-	for _, kind := range []string{"allow", "deny", "answer"} {
+func TestHumanQuestionsOverHTTP(t *testing.T) {
+	for _, kind := range []string{"tool", "answer"} {
 		t.Run(kind, func(t *testing.T) {
 			st, err := store.Open(t.TempDir())
 			if err != nil {
@@ -76,13 +75,8 @@ func TestApprovalCardsOverHTTP(t *testing.T) {
 			if !a.send(b, a.thread(b.ID), prompt) {
 				t.Fatal(a.status)
 			}
-			pumpUntil(t, tt, posts, func() bool { return len(a.thread(b.ID).approvals) > 0 })
-			switch kind {
-			case "allow":
-				err = tt.Click("Allow")
-			case "deny":
-				err = tt.Click("Deny")
-			case "answer":
+			if kind == "answer" {
+				pumpUntil(t, tt, posts, func() bool { return len(a.thread(b.ID).approvals) > 0 })
 				if err = tt.Click("Your answer"); err != nil {
 					t.Fatal(err)
 				}
@@ -92,15 +86,15 @@ func TestApprovalCardsOverHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pumpUntil(t, tt, posts, func() bool { return !a.thread(b.ID).busy })
+			pumpUntil(t, tt, posts, func() bool { return !a.thread(b.ID).busy && len(a.thread(b.ID).msgs) == 2 })
 			messages, err := a.api.Transcript(b.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(messages) != 2 || messages[1].Role != "assistant" {
+			if len(messages) != 2 {
 				t.Fatalf("messages %+v", messages)
 			}
-			want := kind
+			want := `unsupported human input kind "tool"`
 			if kind == "answer" {
 				want = "answer main"
 			}
@@ -157,19 +151,19 @@ func TestQueueAndStopInChat(t *testing.T) {
 	pumpUntil(t, tt, posts, func() bool { return !thread.busy })
 }
 
-func TestModelPermissionsAndSettings(t *testing.T) {
+func TestModelOptionsAndSettings(t *testing.T) {
 	a, _ := testApp(t)
 	b := store.Bot{ID: store.NewID(), Name: "Ada", Engine: "echo", Cursor: "old"}
 	testStore(a).SaveBot(b)
 	a.bots = []store.Bot{b}
 	a.selected = b.ID
 	tt := ui.NewTester(a.view, 1000, 760)
-	if err := tt.Click("Model & permissions"); err != nil {
+	if err := tt.Click("Model options"); err != nil {
 		t.Fatal(err)
 	}
 	a.optionBot.Model = "new-model"
 	a.optionBot.Effort = "high"
-	a.optionBot.ApprovalMode = "auto-edit"
+
 	tt.Frame()
 	if err := tt.Click("Apply"); err != nil {
 		t.Fatal(err)
@@ -178,7 +172,7 @@ func TestModelPermissionsAndSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bots[0].Model != "new-model" || bots[0].Cursor != "" || bots[0].ApprovalMode != "auto-edit" {
+	if bots[0].Model != "new-model" || bots[0].Cursor != "" {
 		t.Fatalf("bot %+v, status %s", bots[0], a.status)
 	}
 	if err := tt.Click("Engine settings"); err != nil {

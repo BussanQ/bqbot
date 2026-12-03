@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 // TestACPHelper is a real interactive subprocess. It waits for each request and
@@ -104,9 +103,6 @@ func TestACPHelper(t *testing.T) {
 	got := readMessage()
 	outcome := got["result"].(map[string]any)["outcome"].(map[string]any)
 	want := "no"
-	if mode == "allow" {
-		want = "yes"
-	}
 	if outcome["optionId"] != want {
 		fail("unexpected approval decision")
 	}
@@ -144,26 +140,17 @@ func TestGrokInteractive(t *testing.T) {
 				in.System = "current bot instructions"
 			}
 			if mode != "no-callback" {
-				in.Approve = func(ctx context.Context, request ApprovalRequest) (ApprovalDecision, error) {
+				in.RequestInput = func(ctx context.Context, request InputRequest) (InputReply, error) {
 					calls++
-					if request.Kind != "tool" || request.Tool != "Write" || request.ID != "tool1" {
-						t.Errorf("request %+v", request)
-					}
-					if mode == "callback-error" {
-						return ApprovalDecision{Outcome: "allow"}, fmt.Errorf("unavailable")
-					}
-					outcome := "deny"
-					if mode == "allow" {
-						outcome = "allow"
-					}
-					return ApprovalDecision{Outcome: outcome}, nil
+					t.Errorf("unexpected question: %+v", request)
+					return InputReply{}, fmt.Errorf("unexpected question")
 				}
 			}
 			events, err := collect(t, &Grok{Bin: "must-use-custom-path"}, in)
 			if err != nil || text(events) != "hello" {
 				t.Fatalf("events %v error %v", events, err)
 			}
-			if mode != "no-callback" && calls != 1 {
+			if calls != 0 {
 				t.Fatalf("callback count %d", calls)
 			}
 		})
@@ -199,31 +186,6 @@ func TestGrokSessionExpiration(t *testing.T) {
 				t.Fatalf("error %v", err)
 			}
 		})
-	}
-}
-
-func TestGrokCancelPendingApproval(t *testing.T) {
-	in := acpTestInput(t, "deny")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	// A UI callback may take time to observe cancellation. The subprocess must
-	// still be released immediately, without waiting for that callback to return.
-	release := make(chan struct{})
-	defer close(release)
-	in.Approve = func(context.Context, ApprovalRequest) (ApprovalDecision, error) {
-		cancel()
-		<-release
-		return ApprovalDecision{Outcome: "allow"}, nil
-	}
-	done := make(chan error, 1)
-	go func() { done <- (&Grok{}).Run(ctx, in, func(Event) {}) }()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("error %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run waited for the approval callback after cancellation")
 	}
 }
 

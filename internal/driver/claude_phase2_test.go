@@ -12,34 +12,21 @@ import (
 	"bqbot/internal/mcp"
 )
 
-func TestClaudeApprovalBridge(t *testing.T) {
-	approval := &MCPServer{Command: "bqbot", Args: []string{"mcp", "approval-grant"}}
-	for _, handoff := range []*MCPServer{nil, testMCP} {
-		in := TurnInput{MCP: handoff, ApprovalMCP: approval, ApprovalMode: "full-auto", Effort: "high"}
-		args := (&Claude{}).Args(in)
-		if after(args, "--permission-prompt-tool") != mcp.ApprovalToolName || after(args, "--permission-mode") != "manual" || after(args, "--effort") != "high" {
-			t.Fatalf("args %q", args)
-		}
-		if slices.Contains(args, "--dangerously-skip-permissions") {
-			t.Fatal("bypassed bridge")
+func TestClaudeUsesTurnToolsWithoutAnApprovalServer(t *testing.T) {
+	for _, server := range []*MCPServer{nil, testMCP} {
+		args := (&Claude{}).Args(TurnInput{MCP: server, Effort: "high"})
+		if after(args, "--permission-mode") != "dontAsk" || slices.Contains(args, "--permission-prompt-tool") || slices.Contains(args, "--dangerously-skip-permissions") || after(args, "--effort") != "high" {
+			t.Fatal(args)
 		}
 		var cfg struct {
-			Servers map[string]MCPServer `json:"mcpServers"`
+			Servers map[string]any `json:"mcpServers"`
 		}
 		if err := json.Unmarshal([]byte(after(args, "--mcp-config")), &cfg); err != nil {
 			t.Fatal(err)
 		}
-		if cfg.Servers[mcp.ApprovalServer].Command != "bqbot" {
+		if server == nil && len(cfg.Servers) != 0 || server != nil && (len(cfg.Servers) != 1 || cfg.Servers[mcp.Server] == nil) {
 			t.Fatal(cfg)
 		}
-		_, hasHandoff := cfg.Servers[mcp.Server]
-		if hasHandoff != (handoff != nil) {
-			t.Fatal("handoff depth boundary lost")
-		}
-	}
-	args := (&Claude{}).Args(TurnInput{ApprovalMode: "full-auto"})
-	if after(args, "--permission-mode") != "dontAsk" {
-		t.Fatalf("missing callback not fail-closed: %q", args)
 	}
 }
 

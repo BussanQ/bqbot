@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"bqbot/internal/mcp"
@@ -27,7 +28,10 @@ type asyncJob struct {
 	pending                      int
 	finished                     bool
 	canceled                     bool
+	directRoomReply              bool
 }
+
+const handoffResultInstruction = "Use the teammate results below to answer the original request. Give the person the conclusion in their language. Keep coordination details and assignment identifiers internal. Use coordinate_bots with mode rework if an acceptance criterion was missed."
 
 func (h *Harness) dispatch(from *turn, name, question string) (string, error) {
 	return h.dispatchThread(from, name, question, "")
@@ -78,13 +82,16 @@ func (h *Harness) cancelJobsLocked(match func(*asyncJob) bool) []<-chan struct{}
 			waits = append(waits, t.done)
 			t.cancel()
 			if h.running[t.reply.ID] == t {
-				h.cancelApprovalsLocked(t)
+				h.cancelInputsLocked(t)
 			} else {
 				h.cancelQueuedLocked(t)
 			}
 		}
 	}
 	h.cleanCanceledJobsLocked()
+	for j := range selected {
+		h.deliverRoomReportsLocked(j.source)
+	}
 	return waits
 }
 func (h *Harness) cleanCanceledJobsLocked() {
@@ -156,7 +163,48 @@ func (h *Harness) finishAssignmentLocked(j *asyncJob, t *turn) {
 		j.assignment.Status = "failed"
 		j.assignment.Error = err.Error()
 	}
-	if j.assignment.Reply == "none" || errors.Is(t.err, context.Canceled) || h.closed || h.deleting[j.botID] || h.closingScopes[j.threadID] || h.closingScopes[j.roomID] {
+	if j.directRoomReply || j.assignment.Reply == "none" || errors.Is(t.err, context.Canceled) || h.closed || h.deleting[j.botID] || h.closingScopes[j.threadID] || h.closingScopes[j.roomID] {
+		delete(h.jobs, j)
+		return
+	}
+	if j.roomID != "" {
+		h.deliverRoomReportsLocked(j.source)
+		return
+	}
+	h.resumeWithReportsLocked(j, []*asyncJob{j})
+}
+
+// Wait for the source to finish dispatching and all siblings to finish their
+// work. A room sees one synthesis even when several results arrive together.
+func (h *Harness) deliverRoomReportsLocked(source *turn) {
+	if source == nil || len(source.roomReports) == 0 || h.running[source.reply.ID] == source {
+		return
+	}
+	var reports []*asyncJob
+	for _, j := range source.roomReports {
+		if !j.canceled {
+			if !j.finished {
+				return
+			}
+			reports = append(reports, j)
+		}
+	}
+	source.roomReports = nil
+	if len(reports) == 0 {
+		return
+	}
+	last := reports[len(reports)-1]
+	for _, j := range reports[:len(reports)-1] {
+		delete(h.jobs, j)
+		if j.parent != nil {
+			j.parent.pending--
+		}
+	}
+	h.resumeWithReportsLocked(last, reports)
+}
+
+func (h *Harness) resumeWithReportsLocked(j *asyncJob, reports []*asyncJob) {
+	if h.closed || h.deleting[j.botID] || h.closingScopes[j.threadID] || h.closingScopes[j.roomID] {
 		delete(h.jobs, j)
 		return
 	}
@@ -170,17 +218,30 @@ func (h *Harness) finishAssignmentLocked(j *asyncJob, t *turn) {
 		delete(h.jobs, j)
 		return
 	}
-	text := fmt.Sprintf("Handoff completed by %s (assignment %s, thread %s). Continue answering the original request using this result. If the acceptance criterion is not met, coordinate_bots with mode rework can request a correction.\n\n%s", t.bot.Name, j.assignment.ID, t.thread.ID, t.result.Text)
-	if t.err != nil {
-		text = fmt.Sprintf("Handoff to %s failed (assignment %s). Explain the failure and continue.\n%s", t.bot.Name, j.assignment.ID, t.err)
+	var results, details []string
+	for _, report := range reports {
+		a := report.assignment
+		result := a.Result
+		if a.Status == "failed" {
+			result = a.Error
+		}
+		if len(reports) > 1 {
+			result = report.target.bot.Name + ": " + result
+		}
+		results = append(results, result)
+		detail := fmt.Sprintf("%s: %s (assignment %s), task %q.", report.target.bot.Name, a.Status, a.ID, a.Task)
+		if a.DoneWhen != "" {
+			detail += fmt.Sprintf(" Acceptance criterion: %q.", a.DoneWhen)
+		}
+		details = append(details, detail)
 	}
-	wake := newTurn(context.Background(), bot, store.Message{ID: store.NewID(), Role: "user", From: t.bot.Name, BotID: t.bot.ID, ToBotID: bot.ID, Text: text, At: time.Now()}, nil)
+	wake := newTurn(context.Background(), bot, store.Message{ID: store.NewID(), Role: "user", From: j.target.bot.Name, BotID: j.target.bot.ID, ToBotID: bot.ID, Text: strings.Join(results, "\n\n"), At: time.Now()}, nil)
+	wake.reportDetails = strings.Join(details, "\n")
 	wake.thread = thread
 	wake.originChat, wake.originMessage = j.source.originChat, j.source.originMessage
 	wake.reply.RequestID = j.source.reply.RequestID
 	wake.user.RequestID = j.source.reply.RequestID
 	wake.roomID = j.roomID
-	wake.mentionedMembers = j.source.mentionedMembers
 	wake.wake = true
 	wake.depth = j.source.depth
 	wake.ancestors = append([]string{}, j.source.ancestors...)
@@ -190,7 +251,6 @@ func (h *Harness) finishAssignmentLocked(j *asyncJob, t *turn) {
 	wake.delivery = j
 	wake.asker = j.source.asker
 	wake.askerName = j.source.askerName
-	wake.bot.ApprovalMode = j.source.bot.ApprovalMode
 	j.wake = wake
 	if err = h.enqueueLocked(wake); err != nil {
 		delete(h.jobs, j)

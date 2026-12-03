@@ -10,9 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"bqbot/internal/driver"
 	"bqbot/internal/mcp"
@@ -42,8 +42,21 @@ func (*computerTestEngine) Run(ctx context.Context, in driver.TurnInput, emit fu
 	return nil
 }
 func TestComputerPermissionAndConfigurationRevocation(t *testing.T) {
-	rig := newRig(t, &computerTestEngine{})
-	bot := rig.bot("Computer", "computer-test", "")
+	ready, resume := make(chan struct{}), make(chan struct{})
+	rig := newRig(t, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
+		close(ready)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return (&computerTestEngine{}).Run(ctx, in, emit)
+	}})
+	bot := rig.bot("Computer", "test", "")
+
+	if err := rig.st.SaveBot(bot); err != nil {
+		t.Fatal(err)
+	}
 	config := store.ComputerConfig{BotID: bot.ID, Provider: "vm", URL: "http://127.0.0.1:1/mcp", Enabled: true}
 	if e := rig.st.SaveComputer(config); e != nil {
 		t.Fatal(e)
@@ -51,23 +64,12 @@ func TestComputerPermissionAndConfigurationRevocation(t *testing.T) {
 	if _, e := rig.h.Send(bot, "take a screenshot"); e != nil {
 		t.Fatal(e)
 	}
-	var approval *driver.ApprovalRequest
-	timer := time.After(3 * time.Second)
-	for approval == nil {
-		select {
-		case u := <-rig.ups:
-			approval = u.Approval
-		case <-timer:
-			t.Fatal("computer did not request approval before connecting")
-		}
-	}
+	receive(t, ready)
 	config.Enabled = false
 	if e := rig.st.SaveComputer(config); e != nil {
 		t.Fatal(e)
 	}
-	if e := rig.h.Approve(bot.ID, approval.ID, driver.ApprovalDecision{Outcome: "allow"}); e != nil {
-		t.Fatal(e)
-	}
+	close(resume)
 	done := rig.wait(bot.ID)
 	if done.Err == nil || !strings.Contains(done.Err.Error(), "configuration changed") {
 		t.Fatal(done)
@@ -102,10 +104,6 @@ func TestComputerScreenshotPersistsInTranscript(t *testing.T) {
 	defer server.Close()
 	rig := newRig(t, &computerTestEngine{})
 	bot := rig.bot("Computer", "computer-test", "")
-	bot.ApprovalMode = "full-auto"
-	if e := rig.st.SaveBot(bot); e != nil {
-		t.Fatal(e)
-	}
 	if e := rig.st.SaveComputer(store.ComputerConfig{BotID: bot.ID, Provider: "vm", URL: server.URL, Enabled: true}); e != nil {
 		t.Fatal(e)
 	}
@@ -122,20 +120,25 @@ func TestComputerScreenshotPersistsInTranscript(t *testing.T) {
 	}
 }
 
-func TestComputerConsultHasNoTools(t *testing.T) {
+func TestConsultUsesTheSameConnectedToolsAsDirectChat(t *testing.T) {
 	rig := newRig(t, &computerTestEngine{})
 	bot := rig.bot("Computer", "computer-test", "")
 	if e := rig.st.SaveComputer(store.ComputerConfig{BotID: bot.ID, Provider: "vm", URL: "http://127.0.0.1:1/mcp", Enabled: true}); e != nil {
 		t.Fatal(e)
 	}
-	turn := &turn{consult: true, bot: bot}
-	in := &driver.TurnInput{MCP: &driver.MCPServer{}}
-	cleanup, e := rig.h.prepareExternal(turn, in)
-	if cleanup != nil {
+	var catalogs [][]string
+	for _, consult := range []bool{false, true} {
+		job := &turn{ctx: context.Background(), bot: bot, consult: consult}
+		in := &driver.TurnInput{MCP: &driver.MCPServer{}}
+		cleanup, err := rig.h.prepareExternal(job, in)
+		if err != nil {
+			t.Fatal(err)
+		}
 		cleanup()
+		catalogs = append(catalogs, in.MCP.Tools)
 	}
-	if e != nil || len(in.MCP.Tools) > 0 || turn.external != nil {
-		t.Fatal(e, in.MCP.Tools)
+	if !slices.Equal(catalogs[0], catalogs[1]) || !slices.Contains(catalogs[1], "external_computer") || !slices.Contains(catalogs[1], mcp.ToolReadWebpage) {
+		t.Fatal(catalogs)
 	}
 }
 

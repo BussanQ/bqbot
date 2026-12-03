@@ -28,19 +28,96 @@ func turnBackend(in driver.TurnInput) (*mcp.HTTPBackend, error) {
 }
 func coordinationBot(t *testing.T, r *rig, id string) store.Bot {
 	t.Helper()
-	b := store.Bot{ID: id, Name: strings.ToUpper(id), Engine: "test", Model: id, ApprovalMode: "ask"}
+	b := store.Bot{ID: id, Name: strings.ToUpper(id), Engine: "test", Model: id}
 	if err := r.st.SaveBot(b); err != nil {
 		t.Fatal(err)
 	}
 	return b
 }
+
+func TestRoomBatchPublishesOneSynthesisAndKeepsReportsInternal(t *testing.T) {
+	started, release := make(chan string, 2), make(chan struct{})
+	var summaries atomic.Int32
+	d := &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
+		if in.Model != "a" {
+			emit(driver.Event{Kind: driver.EvText, Text: "draft-" + in.Model})
+			started <- in.Model
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if strings.Contains(in.System, handoffResultInstruction) {
+			if !strings.Contains(in.Text, "B: draft-b") || !strings.Contains(in.Text, "C: draft-c") || strings.Contains(in.Text, "assignment") {
+				return fmt.Errorf("incomplete synthesis input %q", in.Text)
+			}
+			summaries.Add(1)
+			emit(driver.Event{Kind: driver.EvText, Text: "两位伙伴的综合结论"})
+			return nil
+		}
+		backend, err := turnBackend(in)
+		if err != nil {
+			return err
+		}
+		receipt, err := backend.Coordinate(ctx, mcp.CoordinateRequest{Assignments: []mcp.AssignmentRequest{
+			{Bot: "B", Task: "part one", Mode: "consult"}, {Bot: "C", Task: "part two"},
+		}})
+		emit(driver.Event{Kind: driver.EvText, Text: receipt})
+		return err
+	}}
+	r := newRig(t, d)
+	for _, id := range []string{"a", "b", "c"} {
+		coordinationBot(t, r, id)
+	}
+	if err := r.h.SaveRoom(store.Room{ID: "team", Name: "Team", Members: []string{"a", "b", "c"}, LeadID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	events, stop := r.h.Subscribe()
+	defer stop()
+	user, err := r.h.SendRoom("team", "@A 请汇总", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receive(t, started)
+	receive(t, started)
+	check := func(value any) {
+		t.Helper()
+		raw, err := json.Marshal(value)
+		if err != nil || strings.Contains(string(raw), "draft-") || strings.Contains(string(raw), "assignment_id") {
+			t.Fatalf("internal work exposed: %s, %v", raw, err)
+		}
+	}
+	snapshot, err := r.h.ConversationSnapshot("team", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(snapshot)
+	full, err := r.h.FullSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(full)
+	close(release)
+	waitJobs(t, r.h)
+	rows, err := r.st.RoomTranscript("team")
+	if err != nil || summaries.Load() != 1 || len(rows) != 3 || rows[2].Text != "两位伙伴的综合结论" || rows[2].RequestID != user.ID {
+		t.Fatalf("group synthesis: %+v, %v", rows, err)
+	}
+	check(rows)
+	for {
+		u := receive(t, events)
+		check(u)
+		if u.Done && u.Reply != nil && u.Reply.Text == rows[2].Text {
+			break
+		}
+	}
+}
 func TestCoordinationFourLayersAndFinalResult(t *testing.T) {
 	next := map[string]string{"a": "b", "b": "c", "c": "d", "d": "e", "e": "f"}
 	d := &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
-		if in.ApprovalMode != "full-auto" {
-			return fmt.Errorf("permission inheritance lost")
-		}
-		if strings.HasPrefix(in.Text, "Handoff completed") {
+		if strings.Contains(in.System, handoffResultInstruction) {
 			emit(driver.Event{Kind: driver.EvText, Text: "resumed " + in.Text})
 			return nil
 		}
@@ -75,14 +152,14 @@ func TestCoordinationFourLayersAndFinalResult(t *testing.T) {
 			root = b
 		}
 	}
-	root.ApprovalMode = "full-auto"
+
 	r.st.SaveBot(root)
 	if _, err := r.h.Send(root, "start"); err != nil {
 		t.Fatal(err)
 	}
 	waitJobs(t, r.h)
 	messages, _ := r.st.Transcript("a")
-	if len(messages) != 4 || !strings.Contains(messages[3].Text, "leaf-result") {
+	if len(messages) != 3 || !strings.Contains(messages[2].Text, "leaf-result") {
 		t.Fatalf("root finished before nested result: %+v", messages)
 	}
 	assignments, err := r.st.Assignments()
@@ -122,9 +199,8 @@ func TestCoordinationBatchConsultNotificationAndStatusScope(t *testing.T) {
 			if !strings.Contains(in.Text, "report risks") {
 				return fmt.Errorf("acceptance criterion lost")
 			}
-			result, err := in.Approve(ctx, driver.ApprovalRequest{Kind: "tool", Tool: "write", Input: json.RawMessage(`{}`)})
-			if err != nil || result.Outcome != "deny" {
-				return fmt.Errorf("consult allowed a write")
+			if _, err := backend.CallExternal(ctx, "external_computer", json.RawMessage(`{"kind":"click","x":1,"y":1}`)); err == nil {
+				return fmt.Errorf("unconfigured computer was available")
 			}
 			calls.Add(1)
 			emit(driver.Event{Kind: driver.EvText, Text: "advice"})
@@ -143,7 +219,7 @@ func TestCoordinationBatchConsultNotificationAndStatusScope(t *testing.T) {
 	for _, id := range []string{"b", "c", "d"} {
 		coordinationBot(t, r, id)
 	}
-	a.ApprovalMode = "full-auto"
+
 	r.st.SaveBot(a)
 	r.h.Send(a, "batch")
 	waitJobs(t, r.h)
@@ -173,7 +249,7 @@ func TestCoordinationRework(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !strings.HasPrefix(in.Text, "Handoff completed") {
+		if !strings.Contains(in.System, handoffResultInstruction) {
 			text, err := backend.Coordinate(ctx, mcp.CoordinateRequest{Assignments: []mcp.AssignmentRequest{{Bot: "b", Task: "draft"}}})
 			emit(driver.Event{Kind: driver.EvText, Text: text})
 			return err
@@ -202,7 +278,7 @@ func TestCoordinationRework(t *testing.T) {
 		t.Fatal(assignments)
 	}
 	messages, _ := r.st.Transcript("a")
-	if len(messages) != 6 || !strings.Contains(messages[5].Text, "fixed draft") {
+	if len(messages) != 4 || !strings.Contains(messages[3].Text, "fixed draft") {
 		t.Fatal(messages)
 	}
 }

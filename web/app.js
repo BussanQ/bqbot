@@ -419,9 +419,9 @@ function renderMessages(changed) {
   }
 }
 function waitingForUser(c) {
-  if (c.waiting_approval) return "等待桌面确认";
-  if (!c.approvals?.length) return "";
-  return c.approvals.some((a) => a.request.kind === "question") ? "等待你回答" : "等待工具审批";
+  if (c.approvals?.some((a) => a.request.kind === "question")) return "等待你回答";
+  if (c.approvals?.some((a) => a.request.kind === "takeover")) return "等待你接管浏览器";
+  return c.waiting_approval ? "等待你在桌面端处理" : "";
 }
 function currentTurnAcceptsSteering() {
   const c = state.conversation;
@@ -465,7 +465,7 @@ function renderComposer() {
     .join("");
 }
 function renderApprovals() {
-  const approvals = state.conversation?.approvals || [];
+  const approvals = (state.conversation?.approvals || []).filter(({request}) => request.kind === "question" || request.kind === "takeover");
   const origins = new Map();
   for (const {request} of approvals) {
     const message = state.conversation.messages?.find(m => m.id === request.message_id);
@@ -487,15 +487,13 @@ function renderApprovals() {
       <p class="form-help">在工作区内完成操作。密码和验证码请直接输入网页。</p>
       <div class="approval-actions"><button class="secondary" data-decision="deny">拒绝</button>
       <button class="primary" data-open-takeover>打开并接管指定标签页</button></div></section>`;
-    const question = r.kind === "question";
     const answer = answers.get(key(bot_id, r.id)) || "";
     const options = (r.options || []).map((option) =>
       `<button type="button" data-answer-choice="${esc(option)}" aria-pressed="${answer === option}">${esc(option)}</button>`).join("");
     return `<section class="approval" data-approval="${esc(r.id)}" data-bot="${esc(bot_id)}">
-      <h4>${esc(botByID(bot_id)?.name || "伙伴")} · ${question ? "需要你的回答" : "请求使用 " + esc(r.tool || "工具")}</h4>${task}
-      ${r.question ? `<p>${esc(r.question)}</p>` : ""}${!question && r.input ? `<pre>${esc(JSON.stringify(r.input, null, 2))}</pre>` : ""}
-      ${question ? `${options ? `<div class="answer-choices" role="group" aria-label="建议回答">${options}</div>` : ""}<input aria-label="你的回答" data-answer="${esc(r.id)}" placeholder="输入回答" value="${esc(answer)}">` : ""}
-      <div class="approval-actions"><button class="secondary" data-decision="deny">拒绝</button><button class="primary" data-decision="${question ? "answer" : "allow"}">${question ? "提交回答" : "允许本次"}</button></div></section>`;
+      <h4>${esc(botByID(bot_id)?.name || "伙伴")} · 需要你的回答</h4>${task}<p>${esc(r.question || "")}</p>
+      ${options ? `<div class="answer-choices" role="group" aria-label="建议回答">${options}</div>` : ""}<input aria-label="你的回答" data-answer="${esc(r.id)}" placeholder="输入回答" value="${esc(answer)}">
+      <div class="approval-actions"><button class="secondary" data-decision="deny">跳过</button><button class="primary" data-decision="answer">提交回答</button></div></section>`;
   }).join("");
 }
 function roomMembersHTML(room, conversation) {
@@ -535,7 +533,6 @@ function renderInspector() {
   const profile = r ? r.instructions : b?.persona;
   const config = r ? roomMembersHTML(r, c) : `<div class="section-label">运行配置</div>
     ${row("引擎", agentName(b?.engine))}${row("模型", b?.model || "默认模型")}`;
-  const approvalModes = { ask: "逐次询问", "auto-edit": "自动编辑", "full-auto": "完全自动" };
   const actions = [];
   if (client && !r && b) actions.push(`<button class="detail-action" data-partner-config>${icon("settings")}伙伴配置</button>`);
   if (!client) {
@@ -547,7 +544,6 @@ function renderInspector() {
     ${r ? `<span class="avatar large">${icon("hash")}</span>` : avatar(b, true)}
     <h3>${esc(r?.name || b?.name)}</h3>${profile ? `<p>${esc(profile)}</p>` : ""}
     ${config}${row(client ? "已载入消息" : "消息", (c.messages?.length || 0) + " 条")}
-    ${!r && hasTools(b?.engine) && (!client || b?.approval_mode) ? row("工具权限", approvalModes[b?.approval_mode] || "逐次询问") : ""}
     ${!r && workDirs.get(b?.id) ? row("工作目录", workDirs.get(b.id)) : ""}
     ${actions.length ? "<hr>" + actions.join("") : ""}`;
   // Keep focus on the open panel when the paired client polls the same conversation.
@@ -631,7 +627,7 @@ async function openPartnerConfig(b) {
 
 function openBot(b, { engine, config } = {}) {
   if (!b && !engine) return openAgentPicker();
-  const original = b || { engine, name: agentName(engine), approval_mode: "ask" };
+  const original = b || { engine, name: agentName(engine) };
   const profile = field("伙伴名称", "name", original.name, { required: true, max: 120 });
   const details = `<details class="agent-profile-details"${b ? " open" : ""}><summary>伙伴资料</summary>
     ${field("头像文字 / Emoji", "avatar", original.avatar, { max: 8, placeholder: "留空使用名字首字" })}
@@ -687,7 +683,7 @@ function openRoom(r) {
           ["auto", "由决策模型选择"],
         ],
       },
-    )}</div><p class="form-help">@ 一位或多位伙伴时，仅被点名的伙伴参与回复。未点名时，全体伙伴自行决定是否发言。</p>${field("共享指令", "instructions", original.instructions, { textarea: true })}${client ? "" : field("工作目录", "work_dir", original.work_dir, { placeholder: "可选，使用本机绝对路径" })}${dialogActions(r ? "保存更改" : "创建空间")}</form>`,
+    )}</div><p class="form-help">@ 决定先由谁接话。接话的伙伴可以请本群其他成员协助。</p>${field("共享指令", "instructions", original.instructions, { textarea: true })}${client ? "" : field("工作目录", "work_dir", original.work_dir, { placeholder: "可选，使用本机绝对路径" })}${dialogActions(r ? "保存更改" : "创建空间")}</form>`,
     (data) => {
       if (!data.has("members")) throw new Error("请至少选择一位伙伴");
       return mutate({
@@ -1359,7 +1355,7 @@ $("approvals").onclick = run(async (e) => {
     const {bot, approval} = open.closest("[data-approval]").dataset;
     open.disabled = true;
     try {
-      await computerUI.openTakeover(bot, approval, () => mutate({kind:"approve", bot_id:bot, id:approval, decision:{outcome:"answer", answer:"done"}}));
+      await computerUI.openTakeover(bot, approval, () => mutate({kind:"answer-input", bot_id:bot, id:approval, decision:{outcome:"answer", answer:"done"}}));
     } finally { open.disabled = false; }
     return;
   }
@@ -1380,7 +1376,7 @@ $("approvals").onclick = run(async (e) => {
   button.disabled = true;
   try {
     await mutate({
-      kind: "approve",
+      kind: "answer-input",
       id: card.dataset.approval,
       bot_id: card.dataset.bot,
       decision: { outcome: button.dataset.decision, answer },

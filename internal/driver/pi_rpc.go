@@ -4,7 +4,6 @@ import (
 	"bqbot/internal/mcp"
 	"bufio"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,9 +13,6 @@ import (
 	"strings"
 	"time"
 )
-
-//go:embed pi_approval.ts
-var piApprovalExtension []byte
 
 type piRPCMessage struct {
 	Type    string   `json:"type"`
@@ -57,23 +53,13 @@ func (d *Pi) runRPC(ctx context.Context, in TurnInput, emit func(Event)) error {
 	if err := writeMCPConfig(in.Dir, in.MCP); err != nil {
 		return err
 	}
-	// Keep the bundled permission extension outside project extension discovery.
-	extDir, err := os.MkdirTemp("", "bqbot-pi-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(extDir)
-	extPath := filepath.Join(extDir, "approval.ts")
-	if err := os.WriteFile(extPath, piApprovalExtension, 0600); err != nil {
-		return err
-	}
 	bin := d.Binary()
 	if in.Settings.Path != "" {
 		bin = in.Settings.Path
 	}
 	procCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(procCtx, bin, append(d.Args(in), "--extension", extPath)...)
+	cmd := exec.CommandContext(procCtx, bin, d.Args(in)...)
 	cmd.Dir = in.Dir
 	if in.MCP != nil {
 		cmd.Env = append(cmd.Environ(), mcp.PiGrantEnv+"="+in.MCP.Args[1])
@@ -111,7 +97,10 @@ func (d *Pi) runRPC(ctx context.Context, in TurnInput, emit func(Event)) error {
 		close(lines)
 	}()
 	parser := &piParser{emit: emit}
-	ready, started := false, false
+	if err := write(map[string]any{"id": "bqbot-state", "type": "get_state"}); err != nil {
+		return err
+	}
+	started := false
 	startup := time.NewTimer(15 * time.Second)
 	defer startup.Stop()
 	var steer <-chan string
@@ -122,7 +111,7 @@ func (d *Pi) runRPC(ctx context.Context, in TurnInput, emit func(Event)) error {
 			// The process context guarantees termination even if abort is ignored.
 			return ctx.Err()
 		case <-startup.C:
-			return fmt.Errorf("%w: pi approval extension did not initialize", ErrTurnFailed)
+			return fmt.Errorf("%w: pi did not return its session state", ErrTurnFailed)
 		case message, ok := <-steer:
 			if !ok {
 				steer = nil
@@ -169,17 +158,11 @@ func (d *Pi) runRPC(ctx context.Context, in TurnInput, emit func(Event)) error {
 				return fmt.Errorf("%w: pi extension: %s", ErrTurnFailed, msg.Error)
 			}
 			if msg.Type == "extension_ui_request" {
-				if msg.Method == "notify" && msg.Message == "bqbot.approval.ready.v1" {
-					if !ready {
-						ready = true
-						if err := write(map[string]any{"id": "bqbot-state", "type": "get_state"}); err != nil {
-							return err
-						}
-					}
+				if msg.Method == "notify" {
 					continue
 				}
 				go func(msg piRPCMessage) {
-					answer := piApprovalResponse(procCtx, in.Approve, msg)
+					answer := piInputResponse(procCtx, in.RequestInput, msg)
 					select {
 					case answers <- answer:
 					case <-procCtx.Done():
@@ -191,7 +174,7 @@ func (d *Pi) runRPC(ctx context.Context, in TurnInput, emit func(Event)) error {
 				if !msg.Success {
 					return fmt.Errorf("%w: pi %s: %s", ErrTurnFailed, msg.Command, msg.Error)
 				}
-				if msg.ID == "bqbot-state" && ready && !started {
+				if msg.ID == "bqbot-state" && !started {
 					if msg.Command != "get_state" || msg.Data.SessionID == "" {
 						return fmt.Errorf("%w: pi returned invalid session state", ErrTurnFailed)
 					}
@@ -289,42 +272,28 @@ func piPrompt(in TurnInput) (map[string]any, error) {
 	return prompt, nil
 }
 
-func piApprovalResponse(ctx context.Context, approve ApproveFunc, msg piRPCMessage) map[string]any {
+func piInputResponse(ctx context.Context, requestInput RequestInputFunc, msg piRPCMessage) map[string]any {
 	response := map[string]any{"type": "extension_ui_response", "id": msg.ID, "cancelled": true}
 	if msg.ID == "" || ctx.Err() != nil {
 		return response
 	}
-	request := ApprovalRequest{ID: msg.ID, Kind: "question", Question: msg.Title, Options: msg.Options}
+	request := InputRequest{ID: msg.ID, Kind: "question", Question: msg.Title, Options: msg.Options}
 	switch msg.Method {
 	case "confirm":
 		response = map[string]any{"type": "extension_ui_response", "id": msg.ID, "confirmed": false}
-		if msg.Title == "bqbot.tool.v1" {
-			if json.Unmarshal([]byte(msg.Message), &request) != nil || request.Kind != "tool" || strings.TrimSpace(request.Tool) == "" {
-				return response
-			}
-			var input map[string]json.RawMessage
-			if json.Unmarshal(request.Input, &input) != nil || input == nil {
-				return response
-			}
-			request.ID = msg.ID
-		} else {
-			request.Question = msg.Title + "\n" + msg.Message
-			request.Options = []string{"Allow", "Deny"}
-		}
+		return response
 	case "select", "input", "editor":
 	default:
 		return response
 	}
-	if approve == nil {
+	if requestInput == nil {
 		return response
 	}
-	decision, err := approve(ctx, request)
+	decision, err := requestInput(ctx, request)
 	if err != nil || ctx.Err() != nil {
 		return response
 	}
-	if msg.Method == "confirm" {
-		response["confirmed"] = (request.Kind == "tool" && decision.Outcome == "allow") || (request.Kind == "question" && decision.Outcome == "answer" && decision.Answer == "Allow")
-	} else if decision.Outcome == "answer" {
+	if decision.Outcome == "answer" {
 		if msg.Method == "select" {
 			found := false
 			for _, option := range msg.Options {

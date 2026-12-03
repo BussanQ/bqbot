@@ -53,9 +53,6 @@ func (s *Server) validateBot(b store.Bot, settings map[string]driver.EngineSetti
 	if _, ok := s.h.Drivers[b.Engine]; !ok {
 		return invalid("unknown engine")
 	}
-	if b.ApprovalMode != "" && b.ApprovalMode != "ask" && b.ApprovalMode != "auto-edit" && b.ApprovalMode != "full-auto" {
-		return invalid("invalid approval mode")
-	}
 	if !safeText(b.Cursor, 4096) || len(b.Handoffs) > 1024 {
 		return invalid("invalid session data")
 	}

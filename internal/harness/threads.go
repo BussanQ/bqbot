@@ -137,7 +137,7 @@ func (h *Harness) StopRun(id string, room bool, runID string) error {
 	for _, t := range h.running {
 		if matches(t) {
 			t.cancel()
-			h.cancelApprovalsLocked(t)
+			h.cancelInputsLocked(t)
 		}
 	}
 	h.startRoomHeadsLocked()
@@ -158,7 +158,7 @@ func (h *Harness) cancelScopeLocked(id string) []<-chan struct{} {
 	for _, t := range h.running {
 		if t.thread.ID == id || t.roomID == id {
 			t.cancel()
-			h.cancelApprovalsLocked(t)
+			h.cancelInputsLocked(t)
 			waits = append(waits, t.done)
 		}
 	}

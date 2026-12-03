@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -28,7 +29,6 @@ type Bot struct {
 	Hidden        bool   `json:"hidden,omitempty"`
 	Avatar        string `json:"avatar,omitempty"`
 	Effort        string `json:"effort,omitempty"`
-	ApprovalMode  string `json:"approval_mode,omitempty"`
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	Engine        string `json:"engine"`                   // driver name: claude, codex, pi, echo
@@ -152,6 +152,28 @@ func (s *Store) writeBots(bots []Bot) error {
 	return writeJSON(s.botsPath(), bots)
 }
 
+// MigrateBotProfiles drops retired tool modes from existing installations.
+// Preserve fields written by other app versions when rewriting the file.
+func (s *Store) MigrateBotProfiles() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var profiles []map[string]json.RawMessage
+	if err := readJSONFile(s.botsPath(), &profiles); err != nil {
+		return err
+	}
+	changed := false
+	for _, profile := range profiles {
+		if _, ok := profile["approval_mode"]; ok {
+			delete(profile, "approval_mode")
+			changed = true
+		}
+	}
+	if changed {
+		return writeJSON(s.botsPath(), profiles)
+	}
+	return nil
+}
+
 // EnsureDefaultAgent installs the starter once, including on upgrades. A
 // renamed or deleted starter stays that way on subsequent launches.
 func (s *Store) EnsureDefaultAgent() error {
@@ -188,7 +210,7 @@ func (s *Store) EnsureDefaultAgent() error {
 			id = NewID()
 		}
 	}
-	bot := Bot{ID: id, Name: "bqbot", Engine: "bqbot", ApprovalMode: "ask", Created: time.Now(), Persona: "你是 bqbot，用户的工作区助手。根据实际可用的工具协助用户，用工具结果核实操作是否成功。"}
+	bot := Bot{ID: id, Name: "bqbot", Engine: "bqbot", Created: time.Now(), Persona: "你是 bqbot，用户的工作区助手。根据实际可用的工具协助用户，用工具结果核实操作是否成功。"}
 	bots = append(bots, bot)
 	assignDefaultPrimary(bots, bot.ID)
 	if err := s.writeBots(bots); err != nil {
@@ -389,7 +411,28 @@ func (s *Store) read(path string) ([]Message, error) {
 	return readMessages(path)
 }
 
-func readMessages(path string) ([]Message, error) { return decodeMessages(path, false) }
+func readMessages(path string) ([]Message, error) {
+	rows, err := decodeMessages(path, false)
+	return slices.DeleteFunc(rows, func(m Message) bool {
+		return legacyHandoffNotice(m.Role, m.From, m.BotID, m.ToBotID, m.Text)
+	}), err
+}
+
+var oldHandoffCompletion = regexp.MustCompile(`^ \(assignment [0-9a-f]{16}, thread [a-z0-9-]{1,64}\)\. Continue answering the original request using this result\. If the acceptance criterion is not met, coordinate_bots with mode rework can request a correction\.\n\n`)
+var oldHandoffFailure = regexp.MustCompile(`^ failed \(assignment [0-9a-f]{16}\)\. Explain the failure and continue\.\n`)
+
+// Older releases stored internal continuation prompts as bot-to-bot messages.
+// Match their sender metadata and exact wire format so human quotes survive.
+func legacyHandoffNotice(role, from, botID, toBotID, text string) bool {
+	if role != "user" || from == "" || botID == "" || toBotID == "" || botID == toBotID {
+		return false
+	}
+	if detail, ok := strings.CutPrefix(text, "Handoff completed by "+from); ok {
+		return oldHandoffCompletion.MatchString(detail)
+	}
+	detail, ok := strings.CutPrefix(text, "Handoff to "+from)
+	return ok && oldHandoffFailure.MatchString(detail)
+}
 
 func decodeMessages(path string, strict bool) ([]Message, error) {
 	f, err := os.Open(path)

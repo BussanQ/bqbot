@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -12,7 +11,7 @@ import (
 
 func TestReconnectRestoresCompletedReplyAndClearsApproval(t *testing.T) {
 	d := &fakeDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
-		decision, err := in.Approve(ctx, driver.ApprovalRequest{ID: "permission", Kind: "tool", Tool: "write", Input: json.RawMessage(`{"path":"note.txt"}`)})
+		decision, err := in.RequestInput(ctx, driver.InputRequest{ID: "permission", Kind: "question", Question: "Which note?"})
 		if err != nil {
 			return err
 		}
@@ -44,7 +43,7 @@ pending:
 		t.Fatalf("pending snapshot %+v, %v", snapshot, err)
 	}
 	// The client's event stream is disconnected while another client approves.
-	if err := client.Approve(b.ID, snapshot[0].Approvals[0].ID, driver.ApprovalDecision{Outcome: "allow"}); err != nil {
+	if err := client.AnswerInput(b.ID, snapshot[0].Approvals[0].ID, driver.InputReply{Outcome: "answer", Answer: "note"}); err != nil {
 		t.Fatal(err)
 	}
 	for {
@@ -67,7 +66,7 @@ complete:
 			stop()
 		}
 	})
-	if recovered.Busy || len(recovered.Approvals) != 0 || len(recovered.Messages) != 2 || recovered.Messages[1].Text != "allow" {
+	if recovered.Busy || len(recovered.Approvals) != 0 || len(recovered.Messages) != 2 || recovered.Messages[1].Text != "answer" {
 		t.Fatalf("recovered state %+v", recovered)
 	}
 }

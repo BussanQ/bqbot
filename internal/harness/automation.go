@@ -14,7 +14,7 @@ type automationWork struct {
 	done chan struct{}
 }
 
-// Automation schedules work through the same FIFO and approvals as chat.
+// Automation schedules work through the same scheduler and tool access rules as chat.
 type Automation struct {
 	h         *Harness
 	mu        sync.Mutex
@@ -231,7 +231,7 @@ func (h *Harness) cancelAutomation(t *turn) {
 	}
 	t.cancel()
 	if h.running[t.reply.ID] == t {
-		h.cancelApprovalsLocked(t)
+		h.cancelInputsLocked(t)
 	} else {
 		h.cancelQueuedLocked(t)
 	}

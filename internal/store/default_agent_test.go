@@ -1,6 +1,8 @@
 package store
 
 import (
+	"bytes"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -18,7 +20,7 @@ func TestDefaultAgentBootstrap(t *testing.T) {
 		t.Fatal(err)
 	}
 	bots, err := st.Bots()
-	if err != nil || len(bots) != 2 || bots[0].Name != existing.Name || bots[1].Name != "bqbot" || bots[1].ID == existing.ID || bots[1].Engine != "bqbot" || bots[1].ApprovalMode != "ask" {
+	if err != nil || len(bots) != 2 || bots[0].Name != existing.Name || bots[1].Name != "bqbot" || bots[1].ID == existing.ID || bots[1].Engine != "bqbot" {
 		t.Fatalf("upgrade: %+v %v", bots, err)
 	}
 	id := bots[1].ID
@@ -102,4 +104,25 @@ func TestPrimaryBotUpgradeAndReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	primary(reopened, starter.ID)
+}
+
+func TestLegacyBotModeIsRemovedOnUpgrade(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.botsPath(), []byte(`[{"id":"old","name":"Ada","engine":"echo","approval_mode":"ask","future_setting":"preserve"}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bots, err := st.Bots()
+	if err != nil || len(bots) != 1 || bots[0].Name != "Ada" {
+		t.Fatal(bots, err)
+	}
+	if err := st.MigrateBotProfiles(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(st.botsPath())
+	if err != nil || bytes.Contains(data, []byte("approval_mode")) || !bytes.Contains(data, []byte("preserve")) {
+		t.Fatal("retired tool setting persisted", err)
+	}
 }

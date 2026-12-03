@@ -26,7 +26,7 @@ func TestModelOptionsStayOnCapturedAgent(t *testing.T) {
 	if err != nil || list.Source != "agent" || len(list.Models) != 2 {
 		t.Fatal(list, err)
 	}
-	opts := store.Bot{Engine: "bqbot", Model: "lab/deep", Effort: "extended", ApprovalMode: "ask"}
+	opts := store.Bot{Engine: "bqbot", Model: "lab/deep", Effort: "extended"}
 	if err = api.SetModelOptions("bqbot", opts); err != nil {
 		t.Fatal(err)
 	}
@@ -49,4 +49,28 @@ func TestModelOptionsStayOnCapturedAgent(t *testing.T) {
 	if api.SetModelOptions("bqbot", opts) == nil {
 		t.Fatal("recreated deleted bot")
 	}
+}
+
+func TestLegacyToolModeIsIgnoredInProfilesAndModelOptions(t *testing.T) {
+	_, api, _ := newTestService(t, nil)
+	for _, mode := range []string{"ask", "auto-edit", "full-auto", "older-custom-value"} {
+		bot := map[string]string{"id": "legacy", "name": "Legacy", "engine": "echo", "approval_mode": mode}
+		if err := api.do("PUT", "/v1/bots", bot, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := api.do("PUT", "/v1/bots/legacy/model-options", bot, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var bots []map[string]any
+	if err := api.do("GET", "/v1/bots", nil, &bots); err != nil {
+		t.Fatal(err)
+	}
+	for _, bot := range bots {
+		if _, ok := bot["approval_mode"]; ok {
+			t.Fatal("retired tool setting was returned")
+		}
+	}
+	err := api.do("PUT", "/v1/bots/legacy/model-options", map[string]string{"engine": "echo", "typo": "value"}, nil)
+	statusIs(t, err, http.StatusBadRequest)
 }

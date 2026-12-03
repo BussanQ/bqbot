@@ -72,10 +72,10 @@ func (h *Harness) prepareComputer(t *turn, g *externalGroup) error {
 			return e
 		}
 		h.bindComputer(t, config)
-		tool := mcpgateway.Tool{Name: "computer", Description: "Use this bot's configured desktop. Each action requires the normal tool approval. screenshot captures the screen; click uses pixel coordinates; type inserts text; key accepts Return, Tab, Escape, BackSpace, arrows, Home, End, Page_Up, Page_Down, space; scroll accepts up/down and screenshot x/y coordinates.", InputSchema: json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["screenshot","click","type","key","scroll"]},"x":{"type":"integer","minimum":0,"maximum":32767},"y":{"type":"integer","minimum":0,"maximum":32767},"text":{"type":"string","maxLength":8192},"key":{"type":"string"},"direction":{"type":"string","enum":["up","down"]}},"required":["kind"],"additionalProperties":false}`)}
+		tool := mcpgateway.Tool{Name: "computer", Description: "Use this bot's configured desktop. screenshot captures the screen; click uses pixel coordinates; type inserts text; key accepts Return, Tab, Escape, BackSpace, arrows, Home, End, Page_Up, Page_Down, space; scroll accepts up/down and screenshot x/y coordinates.", InputSchema: json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["screenshot","click","type","key","scroll"]},"x":{"type":"integer","minimum":0,"maximum":32767},"y":{"type":"integer","minimum":0,"maximum":32767},"text":{"type":"string","maxLength":8192},"key":{"type":"string"},"direction":{"type":"string","enum":["up","down"]}},"required":["kind"],"additionalProperties":false}`)}
 		bindHost := h.Host.BindSession()
 		if config.Provider == "workspace" {
-			tool.Description = "Operate this bot's Workspace Bridge. Use browser_tabs, browser_open (HTTP URL), then browser_read for page text, selectors and options. Use the returned selectors for click/fill/select/upload. For a submission set expect to the receipt text, visible selector or exact URL. An unconfirmed result must be checked with browser_read; never automatically repeat a submission. Request human takeover for credentials. Use workspace_files for attachments and completed downloads. For desktop controls use gui_tree then gui_invoke with a current ref, or screenshot and pixel coordinates. Each call follows the bot's tool approval policy."
+			tool.Description = "Operate this bot's Workspace Bridge. Use browser_tabs, browser_open (HTTP URL), then browser_read for page text, selectors and options. Use the returned selectors for click/fill/select/upload. For a submission set expect to the receipt text, visible selector or exact URL. An unconfirmed result must be checked with browser_read; never automatically repeat a submission. Request human takeover for credentials. Use workspace_files for attachments and completed downloads. For desktop controls use gui_tree then gui_invoke with a current ref, or screenshot and pixel coordinates."
 			tool.InputSchema = computer.WorkspaceSchema
 			h.addWorkspaceTools(t, g, config)
 		}
@@ -85,8 +85,7 @@ func (h *Harness) prepareComputer(t *turn, g *externalGroup) error {
 				return nil, err
 			}
 			defer release()
-			// Configuration is read after approval. Disabling or changing the desktop
-			// while a tool is awaiting permission cannot grant access to a different one.
+			// Recheck the captured configuration before acting on the desktop.
 			current, e := h.Store.Computer(t.bot.ID)
 			if e != nil {
 				return nil, e

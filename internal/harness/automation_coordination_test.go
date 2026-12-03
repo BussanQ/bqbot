@@ -24,7 +24,7 @@ func TestAutomationWaitsForCoordinationChain(t *testing.T) {
 			emit(driver.Event{Kind: driver.EvText, Text: "delegated result"})
 			return nil
 		}
-		if strings.HasPrefix(in.Text, "Handoff completed") {
+		if strings.Contains(in.System, handoffResultInstruction) {
 			emit(driver.Event{Kind: driver.EvText, Text: "final result: " + in.Text})
 			return nil
 		}

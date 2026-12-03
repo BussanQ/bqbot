@@ -54,7 +54,7 @@ test("computer settings and partner summaries identify the same four desktop typ
   }
 });
 
-test("new local computer hides connection credentials and saves explicit consent", async () => {
+test("enabling the host desktop needs one selection and keeps its connection local", async () => {
   const env = setup();
   await env.ui.home();
   await env.click("[data-config]", { config: "bot" });
@@ -62,7 +62,8 @@ test("new local computer hides connection credentials and saves explicit consent
   assert.equal(env.nodes.get("[data-connection]").hidden, true);
   assert.equal(env.form.elements.url.required, false);
   assert.equal(env.form.elements.token_env.disabled, true);
-  await env.save({ provider: "host", enabled: "on", host_consent: "on", url: "stale", token_env: "STALE" });
+  assert.doesNotMatch(env.html, /name="host_consent"/);
+  await env.save({ provider: "host", enabled: "on", url: "stale", token_env: "STALE" });
   assert.deepEqual(env.calls.at(-1).config, { bot_id: "bot", provider: "host", url: "", token_env: "", enabled: true, host_consent: true });
 });
 
@@ -76,7 +77,7 @@ test("legacy local HTTP connections migrate only after explicit selection", asyn
   env.form.elements.builtin.checked = true;
   env.form.onchange();
   assert.equal(env.nodes.get("[data-connection]").hidden, true);
-  await env.save({ provider: "host", builtin: "on", host_consent: "on" });
+  await env.save({ provider: "host", builtin: "on" });
   assert.equal(env.calls.at(-1).config.url, "");
   assert.equal(env.calls.at(-1).config.token_env, "");
 });

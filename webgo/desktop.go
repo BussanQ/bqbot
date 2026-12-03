@@ -67,8 +67,8 @@ func (d *Desktop) close() {
 }
 
 type webApproval struct {
-	BotID   string                 `json:"bot_id"`
-	Request driver.ApprovalRequest `json:"request"`
+	BotID   string              `json:"bot_id"`
+	Request driver.InputRequest `json:"request"`
 }
 
 type webConversation struct {
@@ -168,7 +168,7 @@ type WebAction struct {
 	Bot         store.Bot                        `json:"bot"`
 	Room        store.Room                       `json:"room"`
 	Memory      store.Memory                     `json:"memory"`
-	Decision    driver.ApprovalDecision          `json:"decision"`
+	Decision    driver.InputReply                `json:"decision"`
 	Settings    map[string]driver.EngineSettings `json:"settings"`
 	Provider    *store.ProviderChange            `json:"provider,omitempty"`
 	Routing     store.DecisionSettings           `json:"routing"`
@@ -281,8 +281,8 @@ func (d *Desktop) Action(r WebAction) (json.RawMessage, error) {
 			delete(a.threads, roomKey(r.ID))
 			a.selectedRoom = ""
 		}
-	case "approve":
-		err = a.api.Approve(r.BotID, r.ID, r.Decision)
+	case "answer-input", "approve":
+		err = a.api.AnswerInput(r.BotID, r.ID, r.Decision)
 		if err == nil {
 			a.dropApproval(r.BotID, r.ID)
 		}

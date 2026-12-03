@@ -51,7 +51,7 @@ func (h *Harness) FullSnapshot() ([]Update, error) {
 				if reply := t.visibleReply(); reply != nil {
 					allMessages = append(allMessages, *reply)
 				}
-				if !t.recorded && !t.roomUserRecorded {
+				if !t.recorded && t.hasPublicInput() {
 					allMessages = append(allMessages, *clone(t.user))
 				}
 			}
@@ -60,7 +60,7 @@ func (h *Harness) FullSnapshot() ([]Update, error) {
 			for _, t := range h.queues[b.ID] {
 				if t.roomID == room.ID {
 					queuedTurns++
-					if !t.roomUserRecorded {
+					if t.hasPublicInput() {
 						queued = append(queued, *clone(t.user))
 					}
 				}
@@ -98,12 +98,11 @@ func (h *Harness) snapshotWorkLocked(u *Update, match func(*turn) bool) {
 		if reply := t.visibleReply(); reply != nil {
 			u.LiveReplies = append(u.LiveReplies, *reply)
 		}
-		if !t.recorded && !t.roomUserRecorded {
+		if !t.recorded && t.hasPublicInput() {
 			u.Messages = append(u.Messages, *clone(t.user))
 		}
 		for _, p := range t.pending {
 			req := p.request
-			req.Input = append([]byte(nil), req.Input...)
 			req.Options = append([]string(nil), req.Options...)
 			u.Approvals = append(u.Approvals, req)
 		}
@@ -117,7 +116,9 @@ func (h *Harness) snapshotWorkLocked(u *Update, match func(*turn) bool) {
 			if match(t) {
 				u.Busy = true
 				u.Queued++
-				u.QueuedMessages = append(u.QueuedMessages, *clone(t.user))
+				if t.hasPublicInput() {
+					u.QueuedMessages = append(u.QueuedMessages, *clone(t.user))
+				}
 			}
 		}
 	}
@@ -131,7 +132,6 @@ func (h *Harness) addDelegatedApprovalsLocked(u *Update, chat string) {
 		}
 		for _, p := range t.pending {
 			req := p.request
-			req.Input = slices.Clone(req.Input)
 			req.Options = slices.Clone(req.Options)
 			u.Approvals = append(u.Approvals, req)
 		}

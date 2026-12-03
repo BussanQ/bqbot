@@ -40,38 +40,39 @@ type apiToolRound struct {
 
 const askUser = "ask_user"
 
-var questionSchema = json.RawMessage(`{"type":"object","required":["question"],"properties":{"question":{"type":"string","minLength":1,"maxLength":600},"options":{"type":"array","maxItems":4,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":100}}},"additionalProperties":false}`)
+// QuestionSchema describes a question and its optional choices.
+var QuestionSchema = json.RawMessage(`{"type":"object","required":["question"],"properties":{"question":{"type":"string","minLength":1,"maxLength":600},"options":{"type":"array","maxItems":4,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":100}}},"additionalProperties":false}`)
 
-// Ask through the same single-use desktop question card as CLI engines.
-func askPerson(ctx context.Context, approve ApproveFunc, input string) (json.RawMessage, error) {
+// AskPerson presents a question using the current conversation and returns its answer.
+func AskPerson(ctx context.Context, requestInput RequestInputFunc, input string) (string, error) {
 	var args struct {
 		Question string
 		Options  []string
 	}
 	dec := json.NewDecoder(strings.NewReader(input))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&args); err != nil {
-		return nil, errors.New("expected a question and optional answer choices")
+	if err := dec.Decode(&args); err != nil || dec.Decode(new(any)) != io.EOF {
+		return "", errors.New("expected a question and optional answer choices")
 	}
 	args.Question = strings.TrimSpace(args.Question)
 	if args.Question == "" || utf8.RuneCountInString(args.Question) > 600 || len(args.Options) > 4 {
-		return nil, errors.New("provide one short question and at most four choices")
+		return "", errors.New("provide one short question and at most four choices")
 	}
 	for i, option := range args.Options {
 		option = strings.TrimSpace(option)
 		if option == "" || utf8.RuneCountInString(option) > 100 || slices.Contains(args.Options[:i], option) {
-			return nil, errors.New("choices must be short, distinct and nonempty")
+			return "", errors.New("choices must be short, distinct and nonempty")
 		}
 		args.Options[i] = option
 	}
-	decision, err := approve(ctx, ApprovalRequest{Kind: "question", Tool: askUser, Question: args.Question, Options: args.Options})
+	decision, err := requestInput(ctx, InputRequest{Kind: "question", Question: args.Question, Options: args.Options})
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if decision.Outcome != "answer" {
-		return nil, errors.New("the user declined to answer; continue with the available information")
+		return "", errors.New("the user declined to answer; continue with the available information")
 	}
-	return json.Marshal("Question: " + args.Question + "\nUser answer: " + decision.Answer)
+	return "Question: " + args.Question + "\nUser answer: " + decision.Answer, nil
 }
 
 func (r *apiToolRound) add(raw json.RawMessage) error {
@@ -172,8 +173,8 @@ func (d *Builtin) Run(ctx context.Context, in TurnInput, emit func(Event)) error
 			}
 		}
 	}
-	if in.CanAskUser && in.Approve != nil {
-		addTool(askUser, "Ask the person one question when their missing input materially affects the result. Supply short choices when helpful. Wait for their answer before calling other tools.", questionSchema)
+	if in.CanAskUser && in.RequestInput != nil {
+		addTool(askUser, "Ask the person one question when their missing input materially affects the result. Supply short choices when helpful. Wait for their answer before calling other tools.", QuestionSchema)
 	}
 	lastImages := -1
 	for step := 0; step < 16; step++ {
@@ -197,7 +198,7 @@ func (d *Builtin) Run(ctx context.Context, in TurnInput, emit func(Event)) error
 		for _, c := range round.Calls {
 			var args map[string]json.RawMessage
 			if !round.Complete || c.ID == "" || seen[c.ID] || c.Type != "function" || !allowed[c.Function.Name] || json.Unmarshal([]byte(c.Function.Arguments), &args) != nil || args == nil {
-				return errors.New("模型返回了无效或未授权的工具调用")
+				return errors.New("模型请求的工具不存在，或调用格式无效")
 			}
 			seen[c.ID] = true
 			asking = asking || c.Function.Name == askUser || c.Function.Name == mcp.ToolTakeover
@@ -218,7 +219,9 @@ func (d *Builtin) Run(ctx context.Context, in TurnInput, emit func(Event)) error
 			var callErr error
 			switch {
 			case c.Function.Name == askUser:
-				raw, callErr = askPerson(ctx, in.Approve, c.Function.Arguments)
+				var answer string
+				answer, callErr = AskPerson(ctx, in.RequestInput, c.Function.Arguments)
+				raw, _ = json.Marshal(answer)
 			case asking && c.Function.Name != mcp.ToolTakeover:
 				callErr = errors.New("action deferred pending clarification; reconsider it on the next turn")
 			default:

@@ -23,9 +23,11 @@ type assignmentReceipt struct {
 	Error     string `json:"error,omitempty"`
 }
 type plannedAssignment struct {
-	request  mcp.AssignmentRequest
-	bot      store.Bot
-	previous *store.Assignment
+	request         mcp.AssignmentRequest
+	bot             store.Bot
+	previous        *store.Assignment
+	directRoomReply bool
+	receipt         assignmentReceipt
 }
 
 func (h *Harness) coordinate(from *turn, req mcp.CoordinateRequest) ([]assignmentReceipt, error) {
@@ -43,17 +45,16 @@ func (h *Harness) coordinate(from *turn, req mcp.CoordinateRequest) ([]assignmen
 	if from.chain == nil {
 		from.chain = &coordinationChain{}
 	}
-	if from.chain.count+len(req.Assignments) > 32 {
-		return nil, errors.New("coordination chain limit of 32 assignments reached")
-	}
-	if from.dispatched+len(req.Assignments) > 8 {
-		return nil, errors.New("at most eight assignments per turn")
-	}
 	existing, err := h.Store.Assignments()
 	if err != nil {
 		return nil, err
 	}
+	available, err := h.delegationTargets(from.roomID)
+	if err != nil {
+		return nil, err
+	}
 	plans := make([]plannedAssignment, 0, len(req.Assignments))
+	newJobs := 0
 	seen := map[string]bool{}
 	for _, request := range req.Assignments {
 		request.Task = strings.TrimSpace(request.Task)
@@ -78,7 +79,7 @@ func (h *Harness) coordinate(from *turn, req mcp.CoordinateRequest) ([]assignmen
 		if request.Thread != "" && from.roomID != "" {
 			return nil, errors.New("channel handoffs stay in the current channel")
 		}
-		bot, err := h.botNamed(request.Bot)
+		bot, err := botNamed(available, request.Bot)
 		if err != nil {
 			return nil, err
 		}
@@ -92,19 +93,10 @@ func (h *Harness) coordinate(from *turn, req mcp.CoordinateRequest) ([]assignmen
 		if h.deleting[bot.ID] || h.Drivers[bot.Engine] == nil {
 			return nil, errors.New("target is unavailable")
 		}
-		if from.roomID != "" {
-			room, err := h.Store.Room(from.roomID)
-			if err != nil {
-				return nil, err
-			}
-			if !from.acceptsRoomTarget(bot.ID) {
-				return nil, errors.New("target was not mentioned in this message")
-			}
-			if !member(room, bot.ID) {
-				return nil, errors.New("target is not a member of this channel")
-			}
-		}
+		request.Bot = bot.ID
 		plan := plannedAssignment{request: request, bot: bot}
+		plan.directRoomReply = from.roomID != "" && from.job == nil && !from.wake &&
+			(request.Reply == "none" || len(req.Assignments) == 1 && request.Mode == "delegate" && request.DoneWhen == "")
 		if request.Mode == "rework" {
 			if request.Thread != "" {
 				return nil, errors.New("rework continues the original assignment thread")
@@ -128,13 +120,34 @@ func (h *Harness) coordinate(from *turn, req mcp.CoordinateRequest) ([]assignmen
 		} else if request.AssignmentID != "" {
 			return nil, errors.New("assignment_id is only valid for rework")
 		}
+		if plan.directRoomReply {
+			plan.receipt = from.roomReceipts[request]
+		}
+		if plan.receipt.ID == "" {
+			newJobs++
+		}
 		plans = append(plans, plan)
+	}
+	if from.chain.count+newJobs > 32 {
+		return nil, errors.New("coordination chain limit of 32 assignments reached")
+	}
+	if from.dispatched+newJobs > 8 {
+		return nil, errors.New("at most eight assignments per turn")
 	}
 	receipts := make([]assignmentReceipt, 0, len(plans))
 	for _, plan := range plans {
+		if plan.receipt.ID != "" {
+			receipts = append(receipts, plan.receipt)
+			continue
+		}
 		receipt, err := h.dispatchAssignmentLocked(from, plan)
 		if err != nil {
 			receipt = assignmentReceipt{Status: "failed", Target: plan.bot.Name, Error: err.Error()}
+		} else if plan.directRoomReply {
+			if from.roomReceipts == nil {
+				from.roomReceipts = make(map[mcp.AssignmentRequest]assignmentReceipt)
+			}
+			from.roomReceipts[plan.request] = receipt
 		}
 		receipts = append(receipts, receipt)
 	}
@@ -172,7 +185,7 @@ func (h *Harness) dispatchAssignmentLocked(from *turn, plan plannedAssignment) (
 	t.roomID = from.roomID
 	t.consult = from.consult || req.Mode == "consult" || plan.previous != nil && plan.previous.Consult
 	if t.consult {
-		t.user.Text = "CONSULT ONLY: analyze and answer; do not change files, execute commands or take external actions.\n\n" + t.user.Text
+		t.user.Text = "The requesting bot wants your advice. Use the tools you need to investigate and return your recommendation.\n\n" + t.user.Text
 	}
 	a := store.Assignment{ID: store.NewID(), SourceBotID: from.bot.ID, SourceThreadID: from.thread.ID, TargetBotID: target.ID, TargetThreadID: thread.ID, RoomID: from.roomID, Task: req.Task, Mode: req.Mode, Reply: req.Reply, DoneWhen: req.DoneWhen, Depth: t.depth, Status: "queued", CreatedAt: time.Now(), RootBotID: from.bot.ID, RootThreadID: from.thread.ID}
 	if t.consult {
@@ -186,7 +199,7 @@ func (h *Harness) dispatchAssignmentLocked(from *turn, plan plannedAssignment) (
 	if plan.previous != nil {
 		a.ReworkOf = plan.previous.ID
 	}
-	j := &asyncJob{botID: from.bot.ID, threadID: from.thread.ID, roomID: from.roomID, target: t, source: from, parent: from.job, assignment: a}
+	j := &asyncJob{botID: from.bot.ID, threadID: from.thread.ID, roomID: from.roomID, target: t, source: from, parent: from.job, assignment: a, directRoomReply: plan.directRoomReply}
 	t.job = j
 	if err = h.Store.SaveAssignment(a); err != nil {
 		t.cancel()
@@ -198,6 +211,19 @@ func (h *Harness) dispatchAssignmentLocked(from *turn, plan plannedAssignment) (
 		return assignmentReceipt{}, errors.Join(err, h.Store.SaveAssignment(a))
 	}
 	h.jobs[j] = true
+	if from.roomID != "" && req.Reply != "none" {
+		from.awaitingRoomAnswer = true
+		if !j.directRoomReply {
+			from.roomReports = append(from.roomReports, j)
+		}
+	}
+	if from.round != nil {
+		for _, other := range slices.Clone(h.roomTurns[from.round]) {
+			if other != from && (other.bot.ID == target.ID || !other.addressed && other.reply.ReplyTo == nil) {
+				h.cancelQueuedLocked(other)
+			}
+		}
+	}
 	if j.parent != nil && req.Reply != "none" {
 		j.parent.pending++
 	}
@@ -230,7 +256,7 @@ func (h *Harness) assignmentStatus(from *turn, id string) (string, error) {
 	return string(data), err
 }
 func (hd *handoff) serveCoordinate(w http.ResponseWriter, r *http.Request) {
-	from := hd.caller(r, false)
+	from := hd.caller(r)
 	if from == nil {
 		reply(w, 401, "", errors.New("unauthorized"))
 		return
@@ -247,7 +273,7 @@ func (hd *handoff) serveCoordinate(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, string(data), err)
 }
 func (hd *handoff) serveAssignmentStatus(w http.ResponseWriter, r *http.Request) {
-	from := hd.caller(r, false)
+	from := hd.caller(r)
 	if from == nil {
 		reply(w, 401, "", errors.New("unauthorized"))
 		return

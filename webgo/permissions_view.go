@@ -22,7 +22,7 @@ import (
 
 type approvalCard struct {
 	botID   string
-	request driver.ApprovalRequest
+	request driver.InputRequest
 	answer  string
 }
 
@@ -58,14 +58,17 @@ func (a *app) approvalCards(c *ui.Context, b store.Bot, t *thread) {
 		for _, id := range ids {
 			card := t.approvals[id]
 			r := card.request
+			if r.Kind != "question" && r.Kind != "takeover" {
+				continue
+			}
 			owner := card.botID
 			if owner == "" {
 				owner = b.ID
 			}
 			ui.Column(c.Key(id)).Gap(8).Padding(12).Radius(12).Background(a.pal.bubble).Border(1, a.pal.accent.Alpha(0.4)).Children(func() {
-				title := "Permission requested · " + r.Tool
-				if r.Kind == "question" {
-					title = "Answer requested"
+				title := "Answer requested"
+				if r.Kind == "takeover" {
+					title = "Browser takeover requested"
 				}
 				ui.Text(c, title).FontSize(13).FontWeight(600)
 				if t.answering != "" {
@@ -74,9 +77,6 @@ func (a *app) approvalCards(c *ui.Context, b store.Bot, t *thread) {
 				if r.Question != "" {
 					ui.Text(c, r.Question).FontSize(13).Selectable()
 				}
-				if len(r.Input) > 0 {
-					ui.Text(c, string(r.Input)).FontSize(12).Selectable()
-				}
 				if r.Kind == "question" {
 					if len(r.Options) > 0 {
 						ui.Select(c, &card.answer, r.Options).Label("Answer choice")
@@ -84,15 +84,13 @@ func (a *app) approvalCards(c *ui.Context, b store.Bot, t *thread) {
 					ui.TextInput(c, &card.answer).Label("Your answer").Placeholder("Your answer")
 				}
 				ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-					if ui.Button(c, "Deny").Clicked() {
-						a.resolve(owner, r.ID, driver.ApprovalDecision{Outcome: "deny"})
+					if ui.Button(c, "Skip").Clicked() {
+						a.resolve(owner, r.ID, driver.InputReply{Outcome: "deny"})
 					}
 					if r.Kind == "question" {
 						if ui.PrimaryButton(c, "Answer").Disabled(strings.TrimSpace(card.answer) == "").Clicked() {
-							a.resolve(owner, r.ID, driver.ApprovalDecision{Outcome: "answer", Answer: card.answer})
+							a.resolve(owner, r.ID, driver.InputReply{Outcome: "answer", Answer: card.answer})
 						}
-					} else if ui.PrimaryButton(c, "Allow").Clicked() {
-						a.resolve(owner, r.ID, driver.ApprovalDecision{Outcome: "allow"})
 					}
 				})
 			})
@@ -100,8 +98,8 @@ func (a *app) approvalCards(c *ui.Context, b store.Bot, t *thread) {
 	})
 }
 
-func (a *app) resolve(botID, id string, d driver.ApprovalDecision) {
-	if err := a.api.Approve(botID, id, d); err != nil {
+func (a *app) resolve(botID, id string, d driver.InputReply) {
+	if err := a.api.AnswerInput(botID, id, d); err != nil {
 		a.status = err.Error()
 		return
 	}
@@ -111,9 +109,6 @@ func (a *app) resolve(botID, id string, d driver.ApprovalDecision) {
 func (a *app) openOptions(b store.Bot) {
 	a.optionBot = b
 	a.optionsError = ""
-	if a.optionBot.ApprovalMode == "" {
-		a.optionBot.ApprovalMode = "ask"
-	}
 	a.modelPick = "Default model"
 	if b.Model != "" {
 		a.modelPick = b.Engine + " / " + b.Model
@@ -124,7 +119,7 @@ func (a *app) openOptions(b store.Bot) {
 func (a *app) optionsView(c *ui.Context) {
 	b := &a.optionBot
 	ui.Column(c).Width(440).Gap(12).Children(func() {
-		ui.Text(c, "Model & permissions").FontSize(17).FontWeight(700)
+		ui.Text(c, "Model options").FontSize(17).FontWeight(700)
 		ui.Text(c, "Changes apply to the next turn. Switching models starts a session with the conversation history.").FontSize(12).TextColor(a.pal.muted)
 		labels := []string{"Default model"}
 		choices := map[string]driver.Model{}
@@ -174,18 +169,6 @@ func (a *app) optionsView(c *ui.Context) {
 		if b.Effort == "default" {
 			b.Effort = ""
 		}
-		mode := approvalLabel(b.ApprovalMode)
-		ui.Text(c, "Approval mode").FontSize(12).FontWeight(600)
-		ui.Select(c, &mode, []string{"Ask", "Auto edit", "Fully automatic"}).Label("Approval mode")
-		switch mode {
-		case "Auto edit":
-			b.ApprovalMode = "auto-edit"
-		case "Fully automatic":
-			b.ApprovalMode = "full-auto"
-		default:
-			b.ApprovalMode = "ask"
-		}
-		ui.Text(c, "Ask confirms tools individually. Auto edit permits file edits. Fully automatic permits tool actions. Questions still require an answer.").FontSize(12).TextColor(a.pal.muted)
 		if a.optionsError != "" {
 			ui.Text(c, a.optionsError).FontSize(12).TextColor(c.Theme().Danger)
 		}
@@ -211,17 +194,6 @@ func (a *app) optionsView(c *ui.Context) {
 			}
 		})
 	})
-}
-
-func approvalLabel(mode string) string {
-	switch mode {
-	case "auto-edit":
-		return "Auto edit"
-	case "full-auto":
-		return "Fully automatic"
-	default:
-		return "Ask"
-	}
 }
 
 func (a *app) openSettings() {

@@ -111,7 +111,7 @@ func (s *Server) applyTeam(d team.Document) (out TeamImportResult, err error) {
 		if used[b.Name] {
 			return out, invalid("bot name already exists: " + b.Name)
 		}
-		v := store.Bot{ID: store.NewID(), Name: b.Name, Engine: b.Engine, Model: b.Model, Persona: b.Persona, Avatar: b.Avatar, ApprovalMode: "ask", Created: time.Now()}
+		v := store.Bot{ID: store.NewID(), Name: b.Name, Engine: b.Engine, Model: b.Model, Persona: b.Persona, Avatar: b.Avatar, Created: time.Now()}
 		if err = s.validateBot(v, settings); err != nil {
 			return out, err
 		}
@@ -322,8 +322,8 @@ func (s *Server) runOnce(parent context.Context, req RunRequest) (RunResult, err
 				continue
 			}
 			if u.Approval != nil {
-				out.Status = "approval_required"
-				out.Error = "interactive approval required; run canceled"
+				out.Status = "input_required"
+				out.Error = "this task needs a human response; run canceled"
 				return finish()
 			}
 			if u.Error != "" {
@@ -355,7 +355,7 @@ func (s *Server) runOnce(parent context.Context, req RunRequest) (RunResult, err
 			}
 			for _, u := range s.h.Snapshot() {
 				if chainThreads[u.ThreadID] && u.Approval != nil {
-					out.Status, out.Error = "approval_required", "delegated work requires interactive approval; run canceled"
+					out.Status, out.Error = "input_required", "delegated work needs a human response; run canceled"
 					return finish()
 				}
 				if u.ThreadID == thread.ID && (u.Busy || u.Queued > 0) {

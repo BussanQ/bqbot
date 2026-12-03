@@ -25,7 +25,7 @@ func (d *asker) Name() string   { return "asker" }
 func (d *asker) Binary() string { return "" }
 
 func (d *asker) Run(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
-	if strings.HasPrefix(in.Text, "Handoff completed") || strings.HasPrefix(in.Text, "Handoff to ") {
+	if strings.Contains(in.System, handoffResultInstruction) {
 		emit(driver.Event{Kind: driver.EvText, Text: "resumed: " + in.Text})
 		return nil
 	}
@@ -133,7 +133,7 @@ func TestAskBot(t *testing.T) {
 	}
 	waitJobs(t, r.h)
 	main, _ := r.st.Transcript(ada.ID)
-	if len(main) != 4 || !strings.Contains(main[3].Text, "Echo: Ada, another") || !strings.Contains(main[3].Text, "what is 2+2") {
+	if len(main) != 3 || !strings.Contains(main[2].Text, "Echo: Ada, another") || !strings.Contains(main[2].Text, "what is 2+2") {
 		t.Fatalf("asker transcript: %+v", main)
 	}
 	thread, err := r.st.HandoffThread(bo.ID, ada.ID)
@@ -231,7 +231,7 @@ func TestAskAncestorRejected(t *testing.T) {
 		t.Fatalf("depth limit: %+v", hand)
 	}
 	main, _ := r.st.Transcript(ada.ID)
-	if len(main) != 4 || !strings.Contains(main[3].Text, "ancestor") {
+	if len(main) != 3 || !strings.Contains(main[2].Text, "ancestor") {
 		t.Fatalf("wake: %+v", main)
 	}
 }

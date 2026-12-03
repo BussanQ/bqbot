@@ -90,8 +90,8 @@ func TestProviderNativeToolRounds(t *testing.T) {
 			if err != nil || list.Default != "fixture" || list.Source != "agent" {
 				t.Fatal(list, err)
 			}
-			events, err := collect(t, &Builtin{}, TurnInput{Text: "看图", System: "简洁", Attachments: []Attachment{{MIME: "image/png", Data: "aGk="}}, Settings: cfg, CanAskUser: true, Approve: func(context.Context, ApprovalRequest) (ApprovalDecision, error) {
-				return ApprovalDecision{Outcome: "answer", Answer: "第二项"}, nil
+			events, err := collect(t, &Builtin{}, TurnInput{Text: "看图", System: "简洁", Attachments: []Attachment{{MIME: "image/png", Data: "aGk="}}, Settings: cfg, CanAskUser: true, RequestInput: func(context.Context, InputRequest) (InputReply, error) {
+				return InputReply{Outcome: "answer", Answer: "第二项"}, nil
 			}})
 			if err != nil || text(events) != "完成" || rounds != 2 {
 				t.Fatalf("rounds=%d text=%q err=%v", rounds, text(events), err)

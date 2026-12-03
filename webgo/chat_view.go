@@ -764,7 +764,7 @@ func (a *app) composer(c *ui.Context, b store.Bot, t *thread) {
 			if a.iconButton(c, plusIcon, "Attach image", "Attach images").Clicked() {
 				a.pickImages(a.conversationID())
 			}
-			if ui.Button(c, "Model & permissions").FontSize(11).Disabled(t.roomID != "").Clicked() {
+			if ui.Button(c, "Model options").FontSize(11).Disabled(t.roomID != "").Clicked() {
 				a.openOptions(b)
 			}
 			ui.Box(c).Grow(1)

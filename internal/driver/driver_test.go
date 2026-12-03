@@ -256,13 +256,13 @@ func TestClaudeMCP(t *testing.T) {
 	if len(cfg.MCPServers) != 1 || s.Type != "stdio" || s.Command != testMCP.Command || !slices.Equal(s.Args, testMCP.Args) {
 		t.Errorf("config %+v", cfg)
 	}
-	if !slices.Contains(args, "--strict-mcp-config") || after(args, "--allowedTools") != "mcp__bqbot__ask_bot,mcp__bqbot__list_bots,mcp__bqbot__list_threads,mcp__bqbot__close_thread,mcp__bqbot__list_room_targets,mcp__bqbot__coordinate_bots,mcp__bqbot__assignment_status" ||
+	if !slices.Contains(args, "--strict-mcp-config") || after(args, "--allowedTools") != "WebSearch,mcp__bqbot__ask_bot,mcp__bqbot__list_bots,mcp__bqbot__list_threads,mcp__bqbot__close_thread,mcp__bqbot__list_room_targets,mcp__bqbot__coordinate_bots,mcp__bqbot__assignment_status" ||
 		after(args, "--permission-mode") != "dontAsk" {
 		t.Errorf("args %q", args)
 	}
 
 	collect(t, &Claude{Bin: bin}, TurnInput{Text: "x", Dir: dir})
-	if args := argLines(t, dir); !slices.Contains(args, "--strict-mcp-config") || slices.Contains(args, "--allowedTools") {
+	if args := argLines(t, dir); !slices.Contains(args, "--strict-mcp-config") || after(args, "--allowedTools") != "WebSearch" {
 		t.Errorf("args without MCP %q", args)
 	}
 }
@@ -293,7 +293,7 @@ func TestPiMCP(t *testing.T) {
 	}
 	args := (&Pi{}).Args(TurnInput{MCP: testMCP})
 	if slices.Contains(args, "--no-mcp") || !slices.Contains(args, "--approve") ||
-		after(args, "--tools") != "read,grep,find,ls,edit,write,bash,mcp__bqbot__ask_bot,mcp__bqbot__list_bots,mcp__bqbot__list_threads,mcp__bqbot__close_thread,mcp__bqbot__list_room_targets,mcp__bqbot__coordinate_bots,mcp__bqbot__assignment_status" {
+		after(args, "--tools") != "read,grep,find,ls,mcp__bqbot__ask_bot,mcp__bqbot__list_bots,mcp__bqbot__list_threads,mcp__bqbot__close_thread,mcp__bqbot__list_room_targets,mcp__bqbot__coordinate_bots,mcp__bqbot__assignment_status" {
 		t.Errorf("args %q", args)
 	}
 	cfgPath := filepath.Join(dir, ".pi", "mcp.json")

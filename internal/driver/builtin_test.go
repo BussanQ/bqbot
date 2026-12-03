@@ -137,14 +137,14 @@ func TestBuiltinToolConversation(t *testing.T) {
 			}
 			in := TurnInput{Text: "read", Dir: dir, Settings: EngineSettings{BaseURL: model.URL}, MCP: &MCPServer{Command: exe, Args: []string{"-test.run=^TestBuiltinMCPHelper$"}}}
 			in.CanAskUser = question
-			in.Approve = func(_ context.Context, req ApprovalRequest) (ApprovalDecision, error) {
+			in.RequestInput = func(_ context.Context, req InputRequest) (InputReply, error) {
 				if !question || req.Kind != "question" || req.Question != "选择哪个地区？" || strings.Join(req.Options, ",") != "华东,西南" {
 					t.Fatalf("unexpected clarification: %+v", req)
 				}
 				if scenario == "declined" {
-					return ApprovalDecision{Outcome: "deny"}, nil
+					return InputReply{Outcome: "deny"}, nil
 				}
-				return ApprovalDecision{Outcome: "answer", Answer: "西南"}, nil
+				return InputReply{Outcome: "answer", Answer: "西南"}, nil
 			}
 			var events []Event
 			err = (&Builtin{}).Run(context.Background(), in, func(e Event) { events = append(events, e) })

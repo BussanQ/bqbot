@@ -35,6 +35,7 @@ type ChatExcerpt struct {
 type chatLine struct {
 	ID, Role, From, Text string
 	BotID                string `json:"bot_id"`
+	ToBotID              string `json:"to_bot_id"`
 	At                   time.Time
 }
 
@@ -81,7 +82,7 @@ func (s *Store) chatLinesLocked(path string) ([]chatLine, error) {
 			chatLine
 			Attachments []struct{ Name string } `json:"attachments"`
 		}
-		if json.Unmarshal(sc.Bytes(), &row) != nil || (row.Role != "user" && row.Role != "assistant") {
+		if json.Unmarshal(sc.Bytes(), &row) != nil || (row.Role != "user" && row.Role != "assistant") || legacyHandoffNotice(row.Role, row.From, row.BotID, row.ToBotID, row.Text) {
 			continue
 		}
 		for _, a := range row.Attachments {

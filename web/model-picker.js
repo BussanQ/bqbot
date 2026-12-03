@@ -1,4 +1,4 @@
-import { agentName, hasTools, reasoningLevels } from "./agents.js";
+import { agentName, reasoningLevels } from "./agents.js";
 
 export function modelOptions(models, selected, defaultID) {
   const options = [["", defaultID ? `沿用 Agent 默认（${defaultID}）` : "沿用 Agent 默认"]];
@@ -17,7 +17,7 @@ const effortNames = { none: "无", off: "关闭", minimal: "最低", low: "低",
 export function createModelPicker({ getBot, getKey, getEngines, read, save, updated }) {
   const button = document.getElementById("model"), panel = document.getElementById("model-picker");
   const select = panel.querySelector("[name=model]"), effort = panel.querySelector("[name=effort]");
-  const policy = panel.querySelector("[name=approval_mode]"), reload = panel.querySelector("[data-reload]");
+  const reload = panel.querySelector("[data-reload]");
   const note = panel.querySelector("[role=status]");
   const cache = new Map();
   let owner, signature, pending = null, error = "";
@@ -64,7 +64,7 @@ export function createModelPicker({ getBot, getKey, getEngines, read, save, upda
     button.title = isRoom ? title : [agentName(bot?.engine), title, bot?.effort && `推理强度：${effortNames[bot.effort] || bot.effort}`].filter(Boolean).join(" · ");
     button.disabled = !canEdit || bot?.engine === "echo";
     if (!owner) return;
-    const state = JSON.stringify([bot.model, bot.effort, bot.approval_mode, entry, pending, error]);
+    const state = JSON.stringify([bot.model, bot.effort, entry, pending, error]);
     if (state === signature) return;
     signature = state;
     select.replaceChildren(...modelOptions(entry.models, bot.model, entry.default).map(([v, n]) => new Option(n, v)));
@@ -75,8 +75,6 @@ export function createModelPicker({ getBot, getKey, getEngines, read, save, upda
     effort.replaceChildren(new Option(defaultLevel ? `沿用 Agent 默认（${effortNames[defaultLevel] || defaultLevel}）` : "沿用 Agent 默认", ""), ...choices.map((v) => new Option(effortNames[v] || v, v)));
     effort.value = bot.effort || ""; effort.disabled = pending || !choices.length;
     if (!choices.length) effort.options[0].text = "此模型未提供推理档位";
-    policy.closest("label").hidden = !hasTools(bot.engine);
-    policy.value = bot.approval_mode || "ask";
     select.disabled = policy.disabled = pending;
     reload.disabled = pending || !!entry.loading;
     note.textContent = error || (pending ? "正在保存…" : entry.loading ? "正在读取模型…" : entry.notice || "适用于此伙伴的所有对话，从下一轮生效。");
@@ -95,7 +93,7 @@ export function createModelPicker({ getBot, getKey, getEngines, read, save, upda
     if (pending || !bot || bot.id !== scope?.id || bot.engine !== scope.engine) return;
     const model = select.value;
     const level = event.target === select && !levels(bot, model).includes(effort.value) ? "" : effort.value;
-    const options = { engine: bot.engine, model, effort: level, approval_mode: policy.value, model_provider: bot.model_provider };
+    const options = { engine: bot.engine, model, effort: level, model_provider: bot.model_provider };
     pending = { id: bot.id, ...options }; error = ""; render(bot, true, false);
     try { await save(bot.id, options); }
     catch (e) { if (owner === scope) error = e.message || String(e); }
