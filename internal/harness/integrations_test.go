@@ -35,7 +35,9 @@ func (*externalEngine) Run(ctx context.Context, in driver.TurnInput, emit func(d
 		return err
 	}
 	// This fixture calls only the separately configured MCP server.
-	tools = slices.DeleteFunc(tools, func(tool map[string]any) bool { return tool["name"] == mcp.ToolMemory })
+	tools = slices.DeleteFunc(tools, func(tool map[string]any) bool {
+		return tool["name"] == mcp.ToolMemory || tool["name"] == "external_chat_history"
+	})
 	if len(tools) == 0 {
 		emit(driver.Event{Kind: driver.EvText, Text: "no external tools"})
 		return nil

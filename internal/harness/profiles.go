@@ -22,10 +22,14 @@ func (h *Harness) primaryContextLocked(id string) (string, error) {
 			continue
 		}
 		status := "idle"
-		if t := h.running[bot.ID]; t != nil {
+		for _, t := range h.running {
+			if t.bot.ID != bot.ID {
+				continue
+			}
 			status = "working"
 			if len(t.pending) != 0 {
 				status = "waiting for user input"
+				break
 			}
 		}
 		fmt.Fprintf(&context, "\n- %s: %s, queued: %d", bot.Name, status, len(h.queues[bot.ID]))

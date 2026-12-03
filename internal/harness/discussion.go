@@ -45,7 +45,7 @@ func discussionHistory(t *turn, history []store.Message, in *driver.TurnInput) [
 		return history
 	}
 	tail := slices.DeleteFunc(history[trigger+1:], func(m store.Message) bool {
-		return m.Role == "user" && m.From == ""
+		return m.RequestID != t.user.ID
 	})
 	return history[:trigger+1+len(tail)]
 }
@@ -54,14 +54,14 @@ func (h *Harness) removeRoomTurnLocked(t *turn) {
 	if t.round == nil {
 		return
 	}
-	q := h.roomTurns[t.roomID]
+	q := h.roomTurns[t.round]
 	if i := slices.Index(q, t); i >= 0 {
 		q = slices.Delete(q, i, i+1)
 	}
 	if len(q) == 0 {
-		delete(h.roomTurns, t.roomID)
+		delete(h.roomTurns, t.round)
 	} else {
-		h.roomTurns[t.roomID] = q
+		h.roomTurns[t.round] = q
 	}
 }
 
@@ -88,11 +88,9 @@ func (h *Harness) advanceDiscussionLocked(t *turn) {
 	if !t.revisit {
 		r.awaitingPeer = append(r.awaitingPeer, t)
 	}
-	q := h.roomTurns[t.roomID]
 	text := strings.TrimSpace(t.reply.Text)
 	direct := strings.HasPrefix(text, "@") || strings.HasPrefix(text, "＠")
-	if (len(readers) == 0 && !direct) || q[len(q)-1].round != r {
-		// A newer round will read the updated transcript.
+	if len(readers) == 0 && !direct {
 		return
 	}
 	room, err := h.Store.Room(t.roomID)
@@ -132,7 +130,7 @@ func (h *Harness) advanceDiscussionLocked(t *turn) {
 		return
 	}
 	ref := h.reference(t.reply, t.thread.ID)
-	for _, scheduled := range h.roomTurns[t.roomID] {
+	for _, scheduled := range h.roomTurns[t.round] {
 		if scheduled.round == r && scheduled.bot.ID == id {
 			scheduled.reply.ReplyTo = ref
 			return

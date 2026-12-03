@@ -77,7 +77,7 @@ func (h *Harness) cancelJobsLocked(match func(*asyncJob) bool) []<-chan struct{}
 			}
 			waits = append(waits, t.done)
 			t.cancel()
-			if h.running[t.bot.ID] == t {
+			if h.running[t.reply.ID] == t {
 				h.cancelApprovalsLocked(t)
 			} else {
 				h.cancelQueuedLocked(t)
@@ -176,6 +176,9 @@ func (h *Harness) finishAssignmentLocked(j *asyncJob, t *turn) {
 	}
 	wake := newTurn(context.Background(), bot, store.Message{ID: store.NewID(), Role: "user", From: t.bot.Name, BotID: t.bot.ID, ToBotID: bot.ID, Text: text, At: time.Now()}, nil)
 	wake.thread = thread
+	wake.originChat, wake.originMessage = j.source.originChat, j.source.originMessage
+	wake.reply.RequestID = j.source.reply.RequestID
+	wake.user.RequestID = j.source.reply.RequestID
 	wake.roomID = j.roomID
 	wake.mentionedMembers = j.source.mentionedMembers
 	wake.wake = true

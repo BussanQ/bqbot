@@ -5,20 +5,37 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
 
 // Room is a shared conversation with explicit membership and reply policy.
 type Room struct {
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	Instructions string    `json:"instructions,omitempty"`
-	WorkDir      string    `json:"work_dir,omitempty"`
-	Members      []string  `json:"members"`
-	LeadID       string    `json:"lead_id"`
-	ReplyMode    string    `json:"reply_mode"`
-	Created      time.Time `json:"created"`
+	PreviousRosters []RoomRoster `json:"previous_rosters,omitempty"`
+	ID              string       `json:"id"`
+	Name            string       `json:"name"`
+	Instructions    string       `json:"instructions,omitempty"`
+	WorkDir         string       `json:"work_dir,omitempty"`
+	Members         []string     `json:"members"`
+	LeadID          string       `json:"lead_id"`
+	ReplyMode       string       `json:"reply_mode"`
+	Created         time.Time    `json:"created"`
+}
+
+// RoomRoster records who could see messages before a membership change.
+type RoomRoster struct {
+	Until   time.Time `json:"until"`
+	Members []string  `json:"members"`
+}
+
+func (r Room) readersAt(at time.Time) []string {
+	for _, old := range r.PreviousRosters {
+		if at.Before(old.Until) {
+			return old.Members
+		}
+	}
+	return r.Members
 }
 
 func contains(values []string, value string) bool {
@@ -108,9 +125,14 @@ func (s *Store) SaveRoom(r Room) error {
 		return err
 	}
 	r.Name = strings.TrimSpace(r.Name)
+	r.PreviousRosters = nil // store-owned, never accept membership history from a client
 	for i, old := range rooms {
 		if old.ID == r.ID {
 			r.Created = old.Created
+			r.PreviousRosters = old.PreviousRosters
+			if !slices.Equal(old.Members, r.Members) {
+				r.PreviousRosters = append(r.PreviousRosters, RoomRoster{Until: time.Now(), Members: old.Members})
+			}
 			rooms[i] = r
 			return writeJSON(s.roomsPath(), rooms)
 		}
@@ -175,6 +197,7 @@ func (s *Store) DeleteRoom(id string) error {
 		return err
 	}
 	for _, path := range []string{s.roomTranscriptPath(id), s.memoryPath(id), filepath.Join(s.dir, "work", "rooms", id), filepath.Join(s.dir, "events", "rooms", id+".ndjson")} {
+		delete(s.chatIndex, path)
 		if err := os.RemoveAll(path); err != nil {
 			return err
 		}
@@ -194,6 +217,7 @@ func (s *Store) removeThreadsLocked(remove func(Thread) bool) error {
 			continue
 		}
 		for _, path := range []string{s.conversationPath(t), s.memoryPath(t.ID), filepath.Join(s.dir, "events", t.ID+".ndjson")} {
+			delete(s.chatIndex, path)
 			if err := os.RemoveAll(path); err != nil {
 				return err
 			}

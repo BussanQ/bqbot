@@ -48,10 +48,11 @@ func (h *Harness) addWorkspaceTools(t *turn, g *externalGroup, cfg store.Compute
 		Description: "stage_attachment copies a user file from this conversation (zero-based index; message_id defaults to the current message) to the workspace. Optional path renames it. Use the returned path with browser_upload. list_downloads lists completed browser downloads. attach_download delivers a completed downloads/... file to this chat. Limit 6 MiB per file.",
 		InputSchema: json.RawMessage(`{"type":"object","required":["operation"],"additionalProperties":false,"properties":{"operation":{"enum":["stage_attachment","list_downloads","attach_download"]},"message_id":{"type":"string"},"index":{"type":"integer","minimum":0},"path":{"type":"string","maxLength":1024}}}`)},
 		invoke: func(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
-			if !t.workspaceUse.TryRLock() {
-				return nil, errors.New("工作区正在等待人工接管完成")
+			release, err := t.workspaceUse.acquire(ctx)
+			if err != nil {
+				return nil, err
 			}
-			defer t.workspaceUse.RUnlock()
+			defer release()
 			if err := h.workspaceStillConfigured(cfg); err != nil {
 				return nil, err
 			}
@@ -70,10 +71,10 @@ func (h *Harness) addWorkspaceTools(t *turn, g *externalGroup, cfg store.Compute
 			if json.Unmarshal(args, &a) != nil || a.Target == "" || len(a.Target) > 128 || strings.TrimSpace(a.Reason) == "" || len([]rune(a.Reason)) > 500 {
 				return nil, errors.New("请选择标签页并说明接管原因")
 			}
-			if !t.workspaceUse.TryLock() {
+			if !t.workspaceUse.takeover.TryLock() {
 				return nil, errors.New("工作区有操作正在进行，请稍后请求接管")
 			}
-			defer t.workspaceUse.Unlock()
+			defer t.workspaceUse.takeover.Unlock()
 			if err := h.workspaceStillConfigured(cfg); err != nil {
 				return nil, err
 			}
@@ -105,7 +106,7 @@ func (h *Harness) addWorkspaceTools(t *turn, g *externalGroup, cfg store.Compute
 // TakeoverComputer pins a viewer to the workspace for an opened, pending request.
 func (h *Harness) TakeoverComputer(bot, id string) (store.ComputerConfig, error) {
 	h.mu.Lock()
-	t := h.running[bot]
+	t := h.approvalTurnLocked(bot, id)
 	if t == nil || t.ctx.Err() != nil || t.takeover == nil || t.takeover.id != id || t.pending[id] == nil || !t.takeover.opened {
 		h.mu.Unlock()
 		return store.ComputerConfig{}, errors.New("接管请求已结束或尚未打开")
@@ -118,7 +119,7 @@ func (h *Harness) TakeoverComputer(bot, id string) (store.ComputerConfig, error)
 // OpenTakeover focuses only the tab named by a still-pending request.
 func (h *Harness) OpenTakeover(ctx context.Context, bot, id string) (store.ComputerConfig, error) {
 	h.mu.Lock()
-	t := h.running[bot]
+	t := h.approvalTurnLocked(bot, id)
 	if t == nil || t.ctx.Err() != nil || t.takeover == nil || t.takeover.id != id || t.pending[id] == nil {
 		h.mu.Unlock()
 		return store.ComputerConfig{}, errors.New("接管请求已结束")

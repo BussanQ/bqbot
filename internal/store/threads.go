@@ -16,6 +16,7 @@ import (
 // Legacy threads continue to use their original transcript paths.
 type Thread struct {
 	ID             string    `json:"id"`
+	Kind           string    `json:"kind,omitempty"` // "task" for isolated CLI runs, "merged" for former user chats
 	BotID          string    `json:"bot_id"`
 	Title          string    `json:"title"`
 	AskerID        string    `json:"asker_id,omitempty"`

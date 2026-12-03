@@ -230,7 +230,7 @@ func (h *Harness) cancelAutomation(t *turn) {
 		h.cancelJobsLocked(func(j *asyncJob) bool { return j.source != nil && j.source.chain == t.chain })
 	}
 	t.cancel()
-	if h.running[t.bot.ID] == t {
+	if h.running[t.reply.ID] == t {
 		h.cancelApprovalsLocked(t)
 	} else {
 		h.cancelQueuedLocked(t)

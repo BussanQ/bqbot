@@ -91,24 +91,17 @@ func TestDesktopCapturedConversation(t *testing.T) {
 	if err != nil || len(other) != 0 {
 		t.Fatalf("message leaked to Bo: %+v %v", other, err)
 	}
-	desktopAction(t, d, WebAction{Kind: "create-thread", BotID: "ada", Text: "Design"})
-	s = desktopState(t, d)
-	id := s.Conversation.ID
-	if id == "ada" {
-		t.Fatal("new thread did not select independent conversation")
+	if _, err := d.Action(WebAction{Kind: "create-thread", BotID: "ada", Text: "Design"}); err == nil {
+		t.Fatal("extra private chat was created")
 	}
-	desktopAction(t, d, WebAction{Kind: "save-bot", Bot: store.Bot{ID: "ada", Name: "Ada edited", Engine: "echo", Pinned: true}})
-	if desktopState(t, d).Conversation.ID != id {
-		t.Fatal("editing a bot must keep the selected independent conversation")
+	desktopAction(t, d, WebAction{Kind: "save-bot", Bot: store.Bot{ID: "ada", Name: "Edited Ada", Engine: "echo", Pinned: true}})
+	desktopAction(t, d, WebAction{Kind: "send", ID: "ada", Text: "a second request"})
+	s = waitDesktop(t, d, func(s webState) bool { return !s.Conversation.Busy && len(s.Conversation.Messages) == 4 })
+	if s.Conversation.ID != "ada" || s.Conversation.Messages[1].Text != "Echo: hello from ada" {
+		t.Fatal("lost the continuous private chat")
 	}
-	desktopAction(t, d, WebAction{Kind: "send", ID: id, Text: "separate context"})
-	waitDesktop(t, d, func(s webState) bool { return !s.Conversation.Busy && len(s.Conversation.Messages) == 2 })
-	desktopAction(t, d, WebAction{Kind: "close-thread", ID: id})
-	if !desktopState(t, d).Conversation.Closed {
-		t.Fatal("closed thread is still editable")
-	}
-	if _, err := d.Action(WebAction{Kind: "send", ID: id, Text: "should fail"}); err == nil {
-		t.Fatal("closed conversation accepted input")
+	if _, err := d.Action(WebAction{Kind: "close-thread", ID: "ada"}); err == nil {
+		t.Fatal("partner chat could be closed")
 	}
 }
 

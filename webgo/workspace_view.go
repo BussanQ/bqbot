@@ -15,38 +15,36 @@ import (
 // workspaceState separates navigation from the legacy selected bot. Main chats
 // retain their bot ID as the cache key; room keys cannot collide with threads.
 type workspaceState struct {
-	selectedThread, selectedRoom        string
-	botThreads                          map[string][]store.Thread
-	rooms                               []store.Room
-	showHidden, showClosed              bool
-	newAvatar                           string
-	threadFormOpen                      bool
-	threadBot, threadTitle, threadError string
-	roomFormOpen, deletingRoom          bool
-	roomForm                            store.Room
-	roomError                           string
-	decisionOpen                        bool
-	decision                            store.DecisionSettings
-	decisionError                       string
-	memoriesOpen                        bool
-	memoryScope                         string
-	memories                            []store.Memory
-	memoryEdit                          store.Memory
-	memoryError                         string
-	searchOpen                          bool
-	searchQuery, searchError            string
-	searchResults                       []store.SearchResult
-	searchRan                           bool
-	highlightID                         string
-	compactOpen                         bool
-	compactScope, compactError          string
+	selectedRoom               string
+	mainThreads                map[string]store.Thread
+	rooms                      []store.Room
+	showHidden                 bool
+	newAvatar                  string
+	roomFormOpen, deletingRoom bool
+	roomForm                   store.Room
+	roomError                  string
+	decisionOpen               bool
+	decision                   store.DecisionSettings
+	decisionError              string
+	memoriesOpen               bool
+	memoryScope                string
+	memories                   []store.Memory
+	memoryEdit                 store.Memory
+	memoryError                string
+	searchOpen                 bool
+	searchQuery, searchError   string
+	searchResults              []store.SearchResult
+	searchRan                  bool
+	highlightID                string
+	compactOpen                bool
+	compactScope, compactError string
 }
 
 func roomKey(id string) string { return "room:" + id }
 
 func (a *app) refreshNavigation() {
-	if a.botThreads == nil {
-		a.botThreads = map[string][]store.Thread{}
+	if a.mainThreads == nil {
+		a.mainThreads = map[string]store.Thread{}
 	}
 	if rooms, err := a.api.Rooms(); err == nil {
 		a.rooms = rooms
@@ -59,26 +57,22 @@ func (a *app) refreshNavigation() {
 }
 
 func (a *app) refreshThreads(id string) {
-	if a.botThreads == nil {
-		a.botThreads = map[string][]store.Thread{}
+	if a.mainThreads == nil {
+		a.mainThreads = map[string]store.Thread{}
 	}
 	rows, err := a.api.Threads(id)
 	if err != nil {
 		a.status = err.Error()
 		return
 	}
-	a.botThreads[id] = rows
+	if len(rows) == 1 && rows[0].ID == id {
+		a.mainThreads[id] = rows[0]
+	}
 }
 
 func (a *app) threadMeta(id string) (store.Thread, bool) {
-	for _, rows := range a.botThreads {
-		for _, row := range rows {
-			if row.ID == id {
-				return row, true
-			}
-		}
-	}
-	return store.Thread{}, false
+	t, ok := a.mainThreads[id]
+	return t, ok
 }
 func (a *app) room(id string) (store.Room, bool) {
 	for _, r := range a.rooms {
@@ -92,34 +86,10 @@ func (a *app) conversationID() string {
 	if a.selectedRoom != "" {
 		return roomKey(a.selectedRoom)
 	}
-	if meta, ok := a.threadMeta(a.selectedThread); ok && meta.BotID == a.selected {
-		return meta.ID
-	}
 	return a.selected
 }
-func (a *app) conversationTitle(b store.Bot) string {
-	if meta, ok := a.threadMeta(a.conversationID()); ok && meta.ID != b.ID {
-		return b.Name + " · " + a.threadTitleFor(meta)
-	}
-	return b.Name
-}
-func (a *app) threadTitleFor(t store.Thread) string {
-	if t.Title != "" {
-		return t.Title
-	}
-	if t.AskerID != "" {
-		if b, ok := a.bot(t.AskerID); ok {
-			return "From " + b.Name
-		}
-		return "Handoff"
-	}
-	if t.ID == t.BotID {
-		return "Main conversation"
-	}
-	return "Conversation"
-}
 func (a *app) selectFirstVisible() {
-	a.selected, a.selectedThread, a.selectedRoom = "", "", ""
+	a.selected, a.selectedRoom = "", ""
 	for _, b := range a.bots {
 		if b.Primary && !b.Hidden {
 			a.selected = b.ID
@@ -133,17 +103,8 @@ func (a *app) selectFirstVisible() {
 		}
 	}
 }
-func (a *app) selectThread(t store.Thread) {
-	if t.RoomID != "" {
-		a.selectRoom(t.RoomID)
-		return
-	}
-	a.selected, a.selectedThread, a.selectedRoom = t.BotID, t.ID, ""
-	a.highlightID = ""
-	a.thread(t.ID).unread = 0
-}
 func (a *app) selectRoom(id string) {
-	a.selectedRoom, a.selectedThread = id, ""
+	a.selectedRoom = id
 	a.highlightID = ""
 	a.roomConversation(id).unread = 0
 }
@@ -202,12 +163,6 @@ func (a *app) botMenu(c *ui.Context, m *ui.Menu, b store.Bot) {
 		c.Toast("Session ID copied")
 	}
 	m.Separator()
-	if m.Item("New thread…").Chosen() {
-		a.openThreadForm(b.ID)
-	}
-	if m.Item("Handoff sessions…").Chosen() {
-		a.openSessions(b)
-	}
 	if m.Item("Open working folder").Chosen() {
 		a.openFolder(c, b)
 	}
@@ -237,9 +192,6 @@ func (a *app) navigation(c *ui.Context) {
 		ui.Button(c, "•••").Label("Navigation options").Menu(func(m *ui.Menu) {
 			if m.Item("Show hidden bots").Checked(a.showHidden).Chosen() {
 				a.showHidden = !a.showHidden
-			}
-			if m.Item("Show closed threads").Checked(a.showClosed).Chosen() {
-				a.showClosed = !a.showClosed
 			}
 			if m.Item("Refresh conversations").Chosen() {
 				if bots, err := a.api.Bots(); err == nil {
@@ -280,7 +232,7 @@ func (a *app) navigation(c *ui.Context) {
 			if q != "" && !strings.Contains(strings.ToLower(b.Name), q) {
 				continue
 			}
-			if _, ok := a.botThreads[b.ID]; !ok {
+			if _, ok := a.mainThreads[b.ID]; !ok {
 				a.refreshThreads(b.ID)
 			}
 			a.sidebarItem(c, b)
@@ -290,41 +242,6 @@ func (a *app) navigation(c *ui.Context) {
 					label = "Hidden · right-click to restore"
 				}
 				ui.Text(c, label).FontSize(10).TextColor(p.faint).PaddingStart(48)
-			}
-			for _, meta := range a.botThreads[b.ID] {
-				if meta.ID == b.ID || meta.RoomID != "" || (meta.Closed && !a.showClosed) {
-					continue
-				}
-				title := a.threadTitleFor(meta)
-				if meta.Closed {
-					title += " · closed"
-				}
-				row := ui.ButtonBase(c.Key("nav-thread:"+meta.ID)).Label("Thread: "+a.threadTitleFor(meta)).Padding(5, 8, 5, 28).Radius(7).Gap(6).AlignItems(ui.Center).Selected(a.conversationID() == meta.ID)
-				if a.conversationID() == meta.ID {
-					row.Background(p.press)
-				}
-				row.Children(func() {
-					ui.Text(c, "↳").FontSize(12).TextColor(p.faint)
-					ui.Text(c, title).FontSize(12).SingleLine().Grow(1)
-					if t := a.threads[meta.ID]; t != nil {
-						if t.busy {
-							ui.Spinner(c)
-						} else if t.unread > 0 {
-							ui.Badge(c, fmt.Sprint(t.unread))
-						}
-					}
-				})
-				if row.Clicked() {
-					a.selectThread(meta)
-				}
-				row.ContextMenu(func(m *ui.Menu) {
-					if m.Item("Copy native session ID").Disabled(meta.Cursor == "").Chosen() {
-						c.WriteClipboard(meta.Cursor)
-					}
-					if m.Item("Close thread").Disabled(meta.Closed).Chosen() {
-						a.closeThread(meta)
-					}
-				})
 			}
 		}
 		if len(a.bots) == 0 {
@@ -371,37 +288,14 @@ func (a *app) navigation(c *ui.Context) {
 	})
 }
 
-func (a *app) openThreadForm(botID string) {
-	a.threadBot, a.threadTitle, a.threadError, a.threadFormOpen = botID, "", "", true
-}
-func (a *app) closeThread(meta store.Thread) {
-	if err := a.api.CloseThread(meta.ID); err != nil {
-		a.status = err.Error()
-		return
-	}
-	a.refreshThreads(meta.BotID)
-	if a.conversationID() == meta.ID {
-		a.selectBot(meta.BotID)
-	}
-}
 func (a *app) conversationActions(c *ui.Context, t *thread) {
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(7, 24).BorderWidth(0, 0, 1, 0).BorderColor(a.pal.hairline).Children(func() {
-		if t.roomID == "" {
-			if ui.Button(c, "New thread").FontSize(11).Clicked() {
-				a.openThreadForm(a.selected)
-			}
-		}
 		if ui.Button(c, "Memory").FontSize(11).Clicked() {
 			a.openMemories(t)
 		}
 		if t.roomID == "" {
 			if ui.Button(c, "Compact context").FontSize(11).Disabled(t.busy).Clicked() {
 				a.compactScope, a.compactError, a.compactOpen = a.conversationID(), "", true
-			}
-			if meta, ok := a.threadMeta(a.conversationID()); ok && meta.ID != meta.BotID {
-				if ui.Button(c, "Close thread").FontSize(11).Disabled(meta.Closed).Clicked() {
-					a.closeThread(meta)
-				}
 			}
 		}
 		ui.Box(c).Grow(1)
@@ -476,11 +370,14 @@ func (a *app) foldRoom(u harness.Update) {
 		t.msgs, t.pendingMessages = slices.Clone(u.Messages), nil
 		t.lives, t.active, t.sequences = map[string]*store.Message{}, map[string]bool{}, map[string]uint64{}
 		t.approvals = map[string]*approvalCard{}
-		t.busy, t.queued = u.Busy || u.Queued > 0, u.Queued
+		t.busy, t.queued, t.running = u.Busy || u.Queued > 0, u.Queued, u.Running
 		t.pendingMessages = u.QueuedMessages
 		return
 	}
-	source := u.ThreadID
+	source := u.RunID
+	if source == "" {
+		source = u.ThreadID
+	}
 	if source == "" {
 		source = u.BotID
 	}
@@ -515,7 +412,7 @@ func (a *app) foldRoom(u harness.Update) {
 			t.add(decorate(m))
 		}
 		for id, card := range t.approvals {
-			if card.botID == u.BotID {
+			if card.botID == u.BotID && !u.ActiveMember {
 				delete(t.approvals, id)
 			}
 		}
@@ -523,6 +420,10 @@ func (a *app) foldRoom(u harness.Update) {
 			t.approvals[approvalKey(u.BotID, req.ID)] = &approvalCard{request: req, botID: u.BotID}
 		}
 		delete(t.lives, source)
+		for i := range u.LiveReplies {
+			m := u.LiveReplies[i]
+			t.lives[m.ID] = &m
+		}
 	}
 	if u.QueuedUser != nil && !slices.ContainsFunc(t.pendingMessages, func(m store.Message) bool { return m.ID == u.QueuedUser.ID }) {
 		t.pendingMessages = append(t.pendingMessages, *u.QueuedUser)
@@ -545,7 +446,7 @@ func (a *app) foldRoom(u harness.Update) {
 	if u.Done {
 		delete(t.lives, source)
 		for id, card := range t.approvals {
-			if card.botID == u.BotID {
+			if card.botID == u.BotID && !u.ActiveMember {
 				delete(t.approvals, id)
 			}
 		}
@@ -562,7 +463,9 @@ func (a *app) foldRoom(u harness.Update) {
 		}
 	} else if u.Reply != nil {
 		reply := decorate(*u.Reply)
-		t.lives[source] = &reply
+		if !u.Sync || len(u.LiveReplies) == 0 {
+			t.lives[source] = &reply
+		}
 	}
 	// Busy and Queued describe the whole room, including other speakers.
 	// A completed speaker must not leave its earlier busy state latched.
@@ -947,9 +850,6 @@ func (a *app) resultLocation(r store.SearchResult) string {
 	if b, ok := a.bot(r.BotID); ok {
 		name = b.Name
 	}
-	if meta, ok := a.threadMeta(r.ThreadID); ok && meta.ID != meta.BotID {
-		name += " · " + a.threadTitleFor(meta)
-	}
 	return name
 }
 func (a *app) openSearchResult(r store.SearchResult) {
@@ -958,20 +858,12 @@ func (a *app) openSearchResult(r store.SearchResult) {
 		a.selectRoom(r.RoomID)
 		t = a.roomConversation(r.RoomID)
 	} else {
-		id := r.ThreadID
-		if id == "" {
-			id = r.BotID
-		}
-		a.refreshThreads(r.BotID)
-		if meta, ok := a.threadMeta(id); ok {
-			a.selectThread(meta)
-		} else if id == r.BotID {
-			a.selectBot(r.BotID)
-		} else {
-			a.searchError = "This thread is no longer available."
+		if _, ok := a.bot(r.BotID); !ok {
+			a.searchError = "Bot no longer exists."
 			return
 		}
-		t = a.thread(id)
+		a.selectBot(r.BotID)
+		t = a.thread(r.BotID)
 	}
 	// Reload persisted history so a search made after a reconnect can navigate
 	// to messages that were never loaded into this window's list.
@@ -1074,37 +966,9 @@ func (a *app) searchView(c *ui.Context) {
 }
 
 func (a *app) workspaceModalOpen() bool {
-	return a.threadFormOpen || a.roomFormOpen || a.deletingRoom || a.decisionOpen || a.memoriesOpen || a.searchOpen || a.compactOpen
+	return a.roomFormOpen || a.deletingRoom || a.decisionOpen || a.memoriesOpen || a.searchOpen || a.compactOpen
 }
 func (a *app) workspaceModals(c *ui.Context) {
-	ui.Modal(c, &a.threadFormOpen, func() {
-		ui.Column(c).Width(400).Gap(14).Children(func() {
-			ui.Text(c, "New thread").FontSize(18).FontWeight(700)
-			ui.TextInput(c, &a.threadTitle).Label("Thread title").Placeholder("Conversation title").AutoFocus()
-			if a.threadError != "" {
-				ui.Text(c, a.threadError).FontSize(12).TextColor(c.Theme().Danger)
-			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "Cancel").Clicked() {
-					a.threadFormOpen = false
-				}
-				if ui.PrimaryButton(c, "Create thread").Clicked() {
-					if strings.TrimSpace(a.threadTitle) == "" {
-						a.threadError = "Give the thread a title."
-						return
-					}
-					meta, err := a.api.CreateThread(a.threadBot, strings.TrimSpace(a.threadTitle))
-					if err != nil {
-						a.threadError = err.Error()
-						return
-					}
-					a.refreshThreads(a.threadBot)
-					a.selectThread(meta)
-					a.threadFormOpen = false
-				}
-			})
-		})
-	})
 	ui.Modal(c, &a.roomFormOpen, func() { a.roomFormView(c) })
 	ui.Modal(c, &a.decisionOpen, func() { a.decisionView(c) })
 	ui.Modal(c, &a.memoriesOpen, func() { a.memoriesView(c) })
@@ -1170,16 +1034,12 @@ func (a *app) foldMetadata(u harness.Update) bool {
 		return true
 	}
 	if u.Thread != nil {
-		if a.botThreads == nil {
-			a.botThreads = map[string][]store.Thread{}
+		if a.mainThreads == nil {
+			a.mainThreads = map[string]store.Thread{}
 		}
-		rows := a.botThreads[u.Thread.BotID]
-		if i := slices.IndexFunc(rows, func(t store.Thread) bool { return t.ID == u.Thread.ID }); i >= 0 {
-			rows[i] = *u.Thread
-		} else {
-			rows = append(rows, *u.Thread)
+		if u.Thread.ID == u.Thread.BotID {
+			a.mainThreads[u.Thread.BotID] = *u.Thread
 		}
-		a.botThreads[u.Thread.BotID] = rows
 	}
 	if u.Room != nil {
 		if i := slices.IndexFunc(a.rooms, func(r store.Room) bool { return r.ID == u.Room.ID }); i >= 0 {

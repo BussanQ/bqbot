@@ -31,13 +31,16 @@ func TestPhase3HTTPThreadsRoomsAndMetadata(t *testing.T) {
 	}
 	events, unsubscribe := h.Subscribe()
 	defer unsubscribe()
-	thread, err := c.CreateThread(a.ID, "Named")
+	thread, err := h.Store.Thread(a.ID)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.SaveBot(a); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case u := <-events:
-		if !u.Metadata || u.ThreadID != thread.ID {
+		if !u.Metadata || u.BotID != a.ID {
 			t.Fatalf("metadata %+v", u)
 		}
 	case <-time.After(time.Second):
@@ -52,11 +55,11 @@ func TestPhase3HTTPThreadsRoomsAndMetadata(t *testing.T) {
 		t.Fatalf("thread messages %+v %v", messages, err)
 	}
 	main, _ := c.Transcript(a.ID)
-	if len(main) != 0 {
-		t.Fatal("named thread polluted main")
+	if len(main) != 2 || main[0].ID != messages[0].ID {
+		t.Fatal("different transcripts for one bot")
 	}
 	threads, err := c.Threads(a.ID)
-	if err != nil || len(threads) != 2 {
+	if err != nil || len(threads) != 1 || threads[0].ID != a.ID {
 		t.Fatalf("threads %+v %v", threads, err)
 	}
 	if err = c.SaveMemory(thread.ID, store.Memory{ID: "note", Text: "needle note"}); err != nil {
@@ -108,11 +111,9 @@ func TestPhase3HTTPThreadsRoomsAndMetadata(t *testing.T) {
 	if err != nil || cloned.ID == a.ID || cloned.Cursor != "" {
 		t.Fatalf("clone %+v %v", cloned, err)
 	}
-	if err = c.CloseThread(thread.ID); err != nil {
-		t.Fatal(err)
+	if err = c.CloseThread(thread.ID); err == nil {
+		t.Fatal("main private chat was closed")
 	}
-	_, err = c.SendThread(thread.ID, "late", nil, "")
-	statusIs(t, err, http.StatusBadRequest)
 	if err = c.StopRoom(room.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -128,8 +129,8 @@ func TestPhase3HTTPThreadsRoomsAndMetadata(t *testing.T) {
 func TestPhase3HTTPValidationAndCredentialBoundary(t *testing.T) {
 	_, c, _ := newTestService(t, nil)
 	a := mustSave(t, c, "ada")
-	_, err := c.CreateThread(a.ID, "bad\nname")
-	statusIs(t, err, http.StatusBadRequest)
+	err := c.do("POST", botPath(a.ID)+"/threads", map[string]string{"title": "extra"}, nil)
+	statusIs(t, err, http.StatusNotFound)
 	_, err = c.ThreadTranscript("../escape")
 	statusIs(t, err, http.StatusBadRequest)
 	statusIs(t, c.SaveMemory(a.ID, store.Memory{ID: "m", Text: strings.Repeat("x", 8193)}), http.StatusBadRequest)

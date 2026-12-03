@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,37 +55,49 @@ func (d *Pi) Args(in TurnInput) []string {
 	return args
 }
 
-// piMCPConfig is the project MCP config pi reads from the bot's folder.
-func piMCPConfig(s *MCPServer) ([]byte, error) {
-	return json.MarshalIndent(map[string]any{
+// Pi discovers MCP servers in the working directory. All workers use the
+// same launcher; only the child process environment identifies its turn.
+func writeMCPConfig(dir string, server *MCPServer) error {
+	if server == nil {
+		return nil
+	} // --no-mcp ignores this file
+	if len(server.Args) != 2 || server.Args[0] != "mcp" || server.Args[1] == "" {
+		return errors.New("invalid Pi turn grant")
+	}
+	content, err := json.MarshalIndent(map[string]any{
 		"autoEnableCodemode": false,
 		"mcpServers": map[string]any{mcp.Server: map[string]any{
-			"command":  s.Command,
-			"args":     s.Args,
+			"command":  server.Command,
+			"args":     []string{"mcp", "--pi-turn"},
+			"env":      map[string]string{mcp.PiGrantEnv: "${" + mcp.PiGrantEnv + "}"},
 			"exposure": "direct",
 			"timeout":  int(mcp.ToolTimeout.Seconds()),
 		}},
 	}, "", "  ")
-}
-
-// writeMCPConfig writes the bot folder's .pi/mcp.json for a turn with the
-// bqbot server, and removes it for a turn without.
-func writeMCPConfig(dir string, s *MCPServer) error {
-	path := filepath.Join(dir, ".pi", "mcp.json")
-	if s == nil {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
-	}
-	b, err := piMCPConfig(s)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	root := filepath.Join(dir, ".pi")
+	path := filepath.Join(root, "mcp.json")
+	if prev, err := os.ReadFile(path); err == nil && bytes.Equal(prev, content) {
+		return nil
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o600)
+	tmp, err := os.CreateTemp(root, ".mcp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(content)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func (d *Pi) Run(ctx context.Context, in TurnInput, emit func(Event)) error {

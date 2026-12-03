@@ -93,6 +93,10 @@ func Listen(h *harness.Harness, addr string) (*Server, error) {
 			return nil, err
 		}
 	}
+	if err := h.Store.MergePrivateChats(); err != nil {
+		ln.Close()
+		return nil, err
+	}
 	s := &Server{URL: "http://" + ln.Addr().String(), Token: hex.EncodeToString(secret[:]), h: h, discovery: make(map[string]discoveryFile), composio: composio.New()}
 	s.key = sha256.Sum256([]byte(s.Token))
 	s.automation, err = harness.NewAutomation(h)

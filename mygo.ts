@@ -129,6 +129,7 @@ export interface RemoteAction {
 }
 
 export interface Room {
+  previous_rosters?: RoomRoster[];
   id: string;
   name: string;
   instructions?: string;
@@ -137,6 +138,11 @@ export interface Room {
   lead_id: string;
   reply_mode: string;
   created: string;
+}
+
+export interface RoomRoster {
+  until: string;
+  members: string[];
 }
 
 /** TeamAction carries portable Markdown, never arbitrary filesystem paths. */
@@ -167,6 +173,7 @@ export interface VoiceAction {
 
 /** WebAction is an explicit command vocabulary, never an arbitrary HTTP proxy. */
 export interface WebAction {
+  run_id?: string;
   kind: string;
   id: string;
   bot_id: string;

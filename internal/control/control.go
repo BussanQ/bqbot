@@ -140,7 +140,7 @@ func call(api *service.Client, name string, args json.RawMessage) (any, error) {
 		}
 		return v, nil
 	case "send_message":
-		return api.Send(p.BotID, p.Text, nil, "queue")
+		return api.Send(p.BotID, p.Text, nil, "")
 	case "transcript":
 		return api.Transcript(p.BotID)
 	case "status":

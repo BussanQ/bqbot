@@ -19,6 +19,10 @@ import (
 
 // Update is the service-facing runtime event, routed by ThreadID or RoomID.
 type Update struct {
+	ApprovalChat     string                   `json:"approval_chat,omitempty"` // private chat that initiated a delegation
+	LiveReplies      []store.Message          `json:"live_replies,omitempty"`
+	Running          int                      `json:"running,omitempty"` // active tasks in the addressed conversation
+	RunID            string                   `json:"run_id,omitempty"`  // each live reply has a stable ID
 	ThreadID         string                   `json:"thread_id,omitempty"`
 	RoomID           string                   `json:"room_id,omitempty"`
 	Thread           *store.Thread            `json:"thread,omitempty"`
@@ -56,7 +60,7 @@ type Harness struct {
 	Drivers       map[string]driver.Driver
 	OnUpdate      func(Update)
 	mu            sync.Mutex
-	running       map[string]*turn
+	running       map[string]*turn // keyed by reply ID; a bot can have several live turns
 	queues        map[string][]*turn
 	deleting      map[string]bool
 	subscribers   map[*subscription]bool
@@ -67,11 +71,11 @@ type Harness struct {
 	closingScopes map[string]bool
 	jobs          map[*asyncJob]bool
 	routing       map[*roomRoute]bool
-	roomTurns     map[string][]*turn
+	roomTurns     map[*roomRound][]*turn
 }
 
 func New(st *store.Store, drivers ...driver.Driver) *Harness {
-	h := &Harness{Store: st, Drivers: map[string]driver.Driver{}, running: map[string]*turn{}, queues: map[string][]*turn{}, deleting: map[string]bool{}, subscribers: map[*subscription]bool{}, closingScopes: map[string]bool{}, jobs: map[*asyncJob]bool{}, routing: map[*roomRoute]bool{}, roomTurns: map[string][]*turn{}}
+	h := &Harness{Store: st, Drivers: map[string]driver.Driver{}, running: map[string]*turn{}, queues: map[string][]*turn{}, deleting: map[string]bool{}, subscribers: map[*subscription]bool{}, closingScopes: map[string]bool{}, jobs: map[*asyncJob]bool{}, routing: map[*roomRoute]bool{}, roomTurns: map[*roomRound][]*turn{}}
 	for _, d := range drivers {
 		h.Drivers[d.Name()] = d
 	}
@@ -82,47 +86,68 @@ func New(st *store.Store, drivers ...driver.Driver) *Harness {
 var ErrBusy = errors.New("the bot is still answering")
 
 type turn struct {
-	external         *externalGroup
-	consult          bool
-	ancestors        []string
-	chain            *coordinationChain
-	delivery         *asyncJob
-	thread           store.Thread
-	roomID           string
-	roomUserRecorded bool
-	mentionedMembers []string // explicit recipients of the originating room message
-	round            *roomRound
-	revisit          bool
-	job              *asyncJob
-	wake             bool
-	dispatched       int
-	bot              store.Bot
-	depth            int
-	asker, askerName string
-	ctx              context.Context
-	requestCtx       context.Context
-	cancel           context.CancelFunc
-	done             chan struct{}
-	result           store.Message
-	err              error
-	reply            store.Message
-	toolIndexes      map[string]int // provider call ID to Tools index; -1 for calls handled by bqbot
-	user             store.Message
-	text             strings.Builder
-	brk              bool
-	cursorValue      string
-	output           bool
-	recorded         bool
-	prepared         bool
-	workspaceUse     sync.RWMutex       // exclusive while waiting for a person in the workspace
-	takeover         *workspaceTakeover // guarded by Harness.mu
-	pending          map[string]*pendingApproval
-	approvalIDs      map[string]bool
-	steer            chan string
-	waiting          map[*turn]bool
+	serial                    bool // explicit legacy queue mode
+	detached                  bool // concurrent turns rebuild from the transcript instead of sharing a native cursor
+	external                  *externalGroup
+	consult                   bool
+	ancestors                 []string
+	chain                     *coordinationChain
+	delivery                  *asyncJob
+	thread                    store.Thread
+	roomID                    string
+	roomUserRecorded          bool
+	mentionedMembers          []string // explicit recipients of the originating room message
+	round                     *roomRound
+	revisit                   bool
+	job                       *asyncJob
+	wake                      bool
+	dispatched                int
+	bot                       store.Bot
+	depth                     int
+	asker, askerName          string
+	originChat, originMessage string
+	ctx                       context.Context
+	requestCtx                context.Context
+	cancel                    context.CancelFunc
+	done                      chan struct{}
+	result                    store.Message
+	err                       error
+	reply                     store.Message
+	toolIndexes               map[string]int // provider call ID to Tools index; -1 for calls handled by bqbot
+	user                      store.Message
+	text                      strings.Builder
+	brk                       bool
+	cursorValue               string
+	output                    bool
+	recordOnAdmit             bool
+	recorded                  bool
+	prepared                  bool
+	computerKey               string
+	workspaceUse              *computerAccess
+	takeover                  *workspaceTakeover // guarded by Harness.mu
+	pending                   map[string]*pendingApproval
+	approvalIDs               map[string]bool
+	steer                     chan string
+	waiting                   map[*turn]bool
 }
 
-func (h *Harness) Busy(id string) bool { h.mu.Lock(); defer h.mu.Unlock(); return h.running[id] != nil }
+const maxActivePerBot = 4
+
+func (h *Harness) Busy(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.activeCountLocked(id) != 0
+}
+
+func (h *Harness) activeCountLocked(bot string) int {
+	count := 0
+	for _, t := range h.running {
+		if t.bot.ID == bot {
+			count++
+		}
+	}
+	return count
+}
 
 // Bot returns the latest persisted bot, including session cursors.
 func (h *Harness) Bot(id string) (store.Bot, error) {
@@ -138,23 +163,29 @@ func (h *Harness) Bot(id string) (store.Bot, error) {
 	return store.Bot{}, fmt.Errorf("bot %q not found", id)
 }
 
-// Send is Submit with no attachments and queue mode.
+// Send admits an independent task in the bot's private chat.
 func (h *Harness) Send(bot store.Bot, text string) (store.Message, error) {
-	return h.Submit(bot, text, nil, "queue")
+	return h.Submit(bot, text, nil, "")
 }
 
-// Submit accepts a message into the bot's FIFO. A queued message is added to
-// the transcript only when execution starts, so cancellation leaves no ghost.
-// Engines may implement SupportsSteering() bool to receive text through Steer;
-// unsupported steering, image steering and a full steer buffer fall back to FIFO.
+// Submit starts an independent task by default. Explicit queue and steer
+// requests preserve their ordering and steering semantics.
 func (h *Harness) Submit(bot store.Bot, text string, attachments []driver.Attachment, mode string) (store.Message, error) {
 	return h.SendThread(bot.ID, text, attachments, mode)
 }
 
 func newTurn(parent context.Context, bot store.Bot, user store.Message, from *turn) *turn {
 	ctx, cancel := context.WithCancel(parent)
-	t := &turn{bot: bot, user: user, ctx: ctx, cancel: cancel, done: make(chan struct{}), pending: map[string]*pendingApproval{}, approvalIDs: map[string]bool{}, steer: make(chan string, 32), waiting: map[*turn]bool{}, reply: store.Message{ID: store.NewID(), Role: "assistant", At: time.Now()}}
+	t := &turn{bot: bot, user: user, ctx: ctx, cancel: cancel, done: make(chan struct{}), pending: map[string]*pendingApproval{}, approvalIDs: map[string]bool{}, steer: make(chan string, 32), waiting: map[*turn]bool{}, reply: store.Message{ID: store.NewID(), RequestID: user.ID, Role: "assistant", At: time.Now()}}
 	if from != nil {
+		t.originChat, t.originMessage = from.originChat, from.originMessage
+		if from.roomID == "" && from.thread.ID == from.bot.ID && t.originChat == "" {
+			t.originChat, t.originMessage = from.bot.ID, from.reply.RequestID
+		}
+		if from.roomID != "" {
+			t.reply.RequestID = from.reply.RequestID
+			t.user.RequestID = from.reply.RequestID
+		}
 		t.mentionedMembers = from.mentionedMembers
 		t.ancestors = append(append([]string{}, from.ancestors...), from.bot.ID)
 		t.chain = from.chain
@@ -203,17 +234,24 @@ func (h *Harness) enqueueLocked(t *turn) error {
 		return fmt.Errorf("engine %q is not available", t.bot.Engine)
 	}
 	if t.round != nil {
-		h.roomTurns[t.roomID] = append(h.roomTurns[t.roomID], t)
+		h.roomTurns[t.round] = append(h.roomTurns[t.round], t)
 	}
 	h.queues[id] = append(h.queues[id], t)
 	queued := Update{BotID: id, Busy: true}
 	if !t.roomUserRecorded {
 		queued.QueuedUser = clone(t.user)
 	}
-	if err := h.publishLocked(t, queued); err != nil {
+	err := h.publishLocked(t, queued)
+	if err == nil && t.recordOnAdmit {
+		// Commit human inputs in admission order, before workers race to start.
+		err = h.record(t, t.user)
+		t.recorded = err == nil
+	}
+	if err != nil {
 		h.queues[id] = h.queues[id][:len(h.queues[id])-1]
 		h.removeRoomTurnLocked(t)
 		t.cancel()
+		h.publishLocked(t, Update{BotID: id, Err: err})
 		return err
 	}
 	h.nextLocked(id)
@@ -221,14 +259,30 @@ func (h *Harness) enqueueLocked(t *turn) error {
 }
 
 func (h *Harness) nextLocked(id string) {
-	if h.closed || h.running[id] != nil {
+	if h.closed {
 		return
 	}
 	for len(h.queues[id]) > 0 {
+		active := h.activeCountLocked(id)
+		if active >= maxActivePerBot {
+			return
+		}
 		// A member waiting for a peer must remain available for private work
 		// and delegated questions, including questions from that peer.
 		i := slices.IndexFunc(h.queues[id], func(t *turn) bool {
-			return t.round == nil || h.roomTurns[t.roomID][0] == t
+			if t.serial && active != 0 {
+				return false
+			}
+			if t.delivery != nil {
+				// Deliver a delegated result after the source and any previous
+				// continuation of this task have committed their replies.
+				for _, other := range h.running {
+					if other.bot.ID == id && other.chain == t.chain {
+						return false
+					}
+				}
+			}
+			return t.round == nil || h.roomTurns[t.round][0] == t
 		})
 		if i < 0 {
 			return
@@ -243,14 +297,23 @@ func (h *Harness) nextLocked(id string) {
 			close(t.done)
 			continue
 		}
-		h.running[id] = t
+		for _, other := range h.running {
+			if other.thread.ID == t.thread.ID && t.roomID == "" {
+				t.detached, other.detached = true, true
+				for _, task := range []*turn{other, t} {
+					if task.reply.ReplyTo == nil && !task.wake && task.user.From == "" {
+						task.reply.ReplyTo = h.reference(task.user, task.thread.ID)
+					}
+				}
+			}
+		}
+		h.running[t.reply.ID] = t
 		go h.run(t)
-		return
 	}
 	delete(h.queues, id)
 }
 
-// Stop cancels the active turn and discards all queued work for the bot.
+// Stop cancels all active and queued work for the bot.
 func (h *Harness) Stop(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -263,9 +326,11 @@ func (h *Harness) stopLocked(id string) {
 	for _, t := range append([]*turn(nil), h.queues[id]...) {
 		h.cancelQueuedLocked(t)
 	}
-	if t := h.running[id]; t != nil {
-		t.cancel()
-		h.cancelApprovalsLocked(t)
+	for _, t := range h.running {
+		if t.bot.ID == id {
+			t.cancel()
+			h.cancelApprovalsLocked(t)
+		}
 	}
 }
 func (h *Harness) cancelQueuedLocked(t *turn) {
@@ -276,7 +341,13 @@ func (h *Harness) cancelQueuedLocked(t *turn) {
 			h.removeRoomTurnLocked(t)
 			t.cancel()
 			t.err = context.Canceled
-			if err := h.publishLocked(t, Update{BotID: t.bot.ID, Busy: h.running[t.bot.ID] != nil}); err != nil {
+			u := Update{BotID: t.bot.ID, Done: t.recorded}
+			if t.recorded {
+				t.reply.Text = "*(stopped)*"
+				t.err = errors.Join(t.err, h.record(t, t.reply))
+				u.Reply = clone(t.reply)
+			}
+			if err := h.publishLocked(t, u); err != nil {
 				t.err = err
 			}
 			close(t.done)
@@ -370,6 +441,9 @@ func (h *Harness) note(t *turn, line string) {
 
 func (h *Harness) run(t *turn) {
 	in, revoke, err := h.prepare(t)
+	if err == nil && t.asker == "" && t.thread.AskerID == "" && !t.wake {
+		err = h.addChatRecall(t, &in)
+	}
 	if err == nil && t.bot.Engine == "bqbot" {
 		in.Settings, err = h.Store.BuiltinProvider(in.Settings, true)
 		if t.bot.ModelProvider != in.Settings.ProviderID {
@@ -443,7 +517,10 @@ func (h *Harness) run(t *turn) {
 	if t.recorded && (t.reply.Text != "" || len(t.reply.Tools) > 0) {
 		err = errors.Join(err, h.record(t, t.reply))
 	}
-	if t.cursorValue != t.cursor() {
+	if t.detached {
+		t.cursorValue = ""
+	}
+	if t.roomID == "" && t.cursorValue != t.cursor() {
 		err = errors.Join(err, h.Store.SaveThreadCursor(t.thread, t.cursorValue))
 	}
 	t.result = *clone(t.reply)
@@ -455,7 +532,7 @@ func (h *Harness) run(t *turn) {
 		t.err = context.Canceled
 	}
 	h.advanceDiscussionLocked(t)
-	delete(h.running, t.bot.ID)
+	delete(h.running, t.reply.ID)
 	if e := h.publishLocked(t, Update{BotID: t.bot.ID, Reply: t.visibleReply(), Done: true, Err: err, Busy: len(h.queues[t.bot.ID]) > 0}); e != nil {
 		t.err = errors.Join(t.err, e)
 	}
@@ -515,10 +592,14 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 	if err != nil {
 		return in, nil, err
 	}
-	if err = h.record(t, t.user); err != nil {
-		return in, nil, err
+	if !t.recorded {
+		if err = h.record(t, t.user); err != nil {
+			return in, nil, err
+		}
+		t.recorded = true
+	} else if i := slices.IndexFunc(history, func(m store.Message) bool { return m.ID == t.user.ID }); i >= 0 {
+		history = history[:i]
 	}
-	t.recorded = true
 	if t.round != nil {
 		t.reply.At = time.Now()
 	}
@@ -545,8 +626,13 @@ func (h *Harness) prepare(t *turn) (driver.TurnInput, func(), error) {
 	}
 	in = driver.TurnInput{Text: messageText(t.user), Model: b.Model, Effort: b.Effort, Cursor: t.cursor(), Dir: dir, Settings: settings[b.Engine], ApprovalMode: b.ApprovalMode, Attachments: modelImages(t.user.Attachments), Steer: t.steer}
 	in.CanAskUser = t.user.From == "" && !t.revisit && (t.roomID == "" || len(t.mentionedMembers) == 1)
-	if t.roomID != "" {
+	if t.roomID != "" || t.detached {
 		in.Cursor = ""
+	}
+	if t.detached && thread.Cursor != "" {
+		if err := h.Store.SaveThreadCursor(thread, ""); err != nil {
+			return in, nil, err
+		}
 	}
 	if t.thread.Summary != "" && t.roomID == "" {
 		in.History = append(in.History, driver.HistoryMessage{Role: "user", Text: "Earlier conversation summary:\n" + t.thread.Summary})

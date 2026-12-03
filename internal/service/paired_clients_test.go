@@ -20,7 +20,7 @@ func TestPairedClientsShareWorkspace(t *testing.T) {
 	server, api, _ := newTestService(t, &driver.Echo{})
 	allowed := mustSave(t, api, "allowed")
 	other := mustSave(t, api, "other")
-	thread, err := api.CreateThread(other.ID, "private")
+	thread, err := server.h.CreateThread(other.ID, "private")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,10 @@ func TestPairedClientsShareWorkspace(t *testing.T) {
 	call("GET", "/api/partner-config?bot="+other.ID, nil, 401)
 	pair(false)
 	dir := call("GET", "/api/directory", nil, 200).Body.String()
-	for _, want := range []string{allowed.ID, other.ID, thread.ID, room.Name} {
+	if strings.Contains(dir, thread.ID) {
+		t.Fatal("internal task visible in directory")
+	}
+	for _, want := range []string{allowed.ID, other.ID, room.Name} {
 		if !strings.Contains(dir, want) {
 			t.Fatalf("missing %q from browser directory", want)
 		}
@@ -123,7 +126,7 @@ func TestPairedClientsShareWorkspace(t *testing.T) {
 	}
 	call("POST", "/api/messages?scope=thread&id="+thread.ID+"&bot="+allowed.ID, map[string]string{"text": "wrong thread"}, 403)
 	call("POST", "/api/messages?scope=room&id=team", map[string]string{"text": "shared room"}, 200)
-	call("POST", "/api/threads", map[string]string{"bot": allowed.ID, "title": "New"}, 200)
+	call("POST", "/api/threads", map[string]string{"bot": allowed.ID, "title": "New"}, 404)
 	key := "paired-provider-fixture"
 	provider := store.ProviderChange{Action: "save", Name: "test provider", Preset: "custom", Protocol: driver.Responses, BaseURL: "https://example.invalid/v1", Model: "test", APIKey: &key}
 	saved := call("POST", "/api/providers", provider, 200)
@@ -147,18 +150,18 @@ func TestPairedClientsShareWorkspace(t *testing.T) {
 		t.Fatal("room was not created", err)
 	}
 	dir = call("GET", "/api/directory", nil, 200).Body.String()
-	for _, want := range []string{allowed.ID, other.ID, thread.ID, room.ID, future.ID, created.ID, `"workspace":true`, `"providers":true`, `"can_create":true`} {
+	for _, want := range []string{allowed.ID, other.ID, room.ID, future.ID, created.ID, `"workspace":true`, `"providers":true`, `"can_create":true`} {
 		if !strings.Contains(dir, want) {
 			t.Fatalf("missing %q from workspace directory", want)
 		}
 	}
 	call("GET", "/api/providers", nil, 200)
-	call("GET", "/api/conversation?scope=thread&id="+thread.ID+"&bot="+other.ID, nil, 200)
+	call("GET", "/api/conversation?scope=thread&id="+thread.ID+"&bot="+other.ID, nil, 403)
 	call("GET", "/api/conversation?scope=thread&id="+thread.ID+"&bot="+future.ID, nil, 403)
 	call("GET", "/api/conversation?scope=thread&id="+thread.ID+"&bot="+thread.ID, nil, 403)
 	call("GET", "/api/conversation?scope=room&id=missing", nil, 403)
 	call("GET", "/api/conversation?scope=room&id="+created.ID, nil, 200)
-	call("POST", "/api/threads", map[string]string{"bot": future.ID, "title": "Future thread"}, 200)
+	call("POST", "/api/threads", map[string]string{"bot": future.ID, "title": "Future thread"}, 404)
 	call("POST", "/api/messages?scope=thread&id="+future.ID+"&bot="+future.ID, map[string]string{"text": "workspace hello"}, 200)
 	call("GET", "/v1/remote", nil, 404)
 

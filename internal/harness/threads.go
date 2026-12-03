@@ -11,7 +11,7 @@ import (
 	"bqbot/internal/store"
 )
 
-// CreateThread opens a conversation with an independent provider session.
+// CreateThread creates an internal execution context for a headless task.
 func (h *Harness) CreateThread(botID, title string) (store.Thread, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -25,7 +25,7 @@ func (h *Harness) CreateThread(botID, title string) (store.Thread, error) {
 	if title == "" || len(title) > 256 || strings.IndexFunc(title, unicode.IsControl) >= 0 {
 		return store.Thread{}, errors.New("invalid thread title")
 	}
-	thread := store.Thread{ID: store.NewID(), BotID: botID, Title: title, Created: time.Now()}
+	thread := store.Thread{ID: store.NewID(), BotID: botID, Title: title, Kind: "task", Created: time.Now()}
 	if err := h.Store.SaveThread(thread); err != nil {
 		return store.Thread{}, err
 	}
@@ -37,7 +37,7 @@ func (h *Harness) CreateThread(botID, title string) (store.Thread, error) {
 	return thread, nil
 }
 
-// SendThread admits work to the bot FIFO, keeping steering within this thread.
+// SendThread starts work in this conversation, keeping steering within its target.
 func (h *Harness) SendThread(id, text string, attachments []driver.Attachment, mode string) (store.Message, error) {
 	return h.SubmitThread(id, ChatInput{Text: text, Attachments: attachments, Mode: mode})
 }
@@ -82,7 +82,19 @@ func (h *Harness) SubmitThread(id string, in ChatInput) (store.Message, error) {
 		return store.Message{}, err
 	}
 	user := store.Message{ID: store.NewID(), Role: "user", Text: text, ReplyTo: ref, ThreadID: id, Attachments: append([]driver.Attachment(nil), in.Attachments...), At: time.Now()}
-	if current := h.running[bot.ID]; in.Mode == "steer" && current != nil && current.thread.ID == id && current.asker == "" && current.ctx.Err() == nil && current.prepared && current.bot.Engine == bot.Engine && len(in.Attachments) == 0 && len(h.queues[bot.ID]) == 0 {
+	var current *turn
+	if in.Mode == "steer" {
+		for _, active := range h.running {
+			if active.thread.ID != id || active.roomID != "" {
+				continue
+			}
+			if current != nil {
+				return store.Message{}, errors.New("有多项任务正在处理，请引用目标消息发送")
+			}
+			current = active
+		}
+	}
+	if current != nil && current.asker == "" && current.ctx.Err() == nil && current.prepared && current.bot.Engine == bot.Engine && len(in.Attachments) == 0 && len(h.queues[bot.ID]) == 0 {
 		if driver.SupportsSteering(d) && len(current.steer) < cap(current.steer) {
 			if err := h.record(current, user); err != nil {
 				return store.Message{}, err
@@ -96,10 +108,40 @@ func (h *Harness) SubmitThread(id string, in ChatInput) (store.Message, error) {
 	}
 	t := newTurn(context.Background(), bot, user, nil)
 	t.thread = thread
+	t.serial = in.Mode == "queue" || in.Mode == "steer"
+	t.recordOnAdmit = !t.serial
 	if err := h.enqueueLocked(t); err != nil {
 		return store.Message{}, err
 	}
 	return user, nil
+}
+
+// StopRun stops one request and its delegated work. Other requests in the
+// same private chat or group can continue running.
+func (h *Harness) StopRun(id string, room bool, runID string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	task := h.running[runID]
+	if task == nil || (room && task.roomID != id) || (!room && (task.roomID != "" || task.thread.ID != id)) {
+		return errors.New("这项任务已结束或属于其他对话")
+	}
+	matches := func(t *turn) bool { return t != nil && (t == task || task.round != nil && task.round == t.round) }
+	h.cancelJobsLocked(func(j *asyncJob) bool { return matches(j.source) || matches(j.target) || matches(j.wake) })
+	for _, q := range h.queues {
+		for _, t := range append([]*turn(nil), q...) {
+			if matches(t) {
+				h.cancelQueuedLocked(t)
+			}
+		}
+	}
+	for _, t := range h.running {
+		if matches(t) {
+			t.cancel()
+			h.cancelApprovalsLocked(t)
+		}
+	}
+	h.startRoomHeadsLocked()
+	return nil
 }
 
 // StopThread cancels this conversation and any outstanding delegated work.

@@ -50,12 +50,22 @@ type Backend interface {
 	AskBot(ctx context.Context, name, question string) (string, error)
 }
 
+// PiGrantEnv carries the private grant file path into an individual Pi process.
+const PiGrantEnv = "BQBOT_PI_GRANT_FILE"
+
 // Main serves stdin and stdout for the turn whose grant file is args[0].
 func Main(args []string) error {
 	if len(args) != 1 {
 		return errors.New("usage: bqbot mcp <grant file>; bqbot starts this server for a bot's turn")
 	}
-	b, err := os.ReadFile(args[0])
+	path := args[0]
+	if path == "--pi-turn" {
+		path = os.Getenv(PiGrantEnv)
+		if path == "" {
+			return errors.New("no active Pi turn")
+		}
+	}
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}

@@ -129,6 +129,7 @@ func TestQueueAndStopInChat(t *testing.T) {
 	}
 	tt := ui.NewTester(a.view, 1000, 760)
 	thread := a.thread(b.ID)
+	thread.sendMode = "queue"
 	if !a.send(b, thread, "first turn") {
 		t.Fatal(a.status)
 	}

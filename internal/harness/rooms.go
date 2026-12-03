@@ -210,6 +210,7 @@ func (h *Harness) SubmitRoom(id string, in ChatInput) (store.Message, error) {
 		t.roomID = id
 		t.roomUserRecorded = true
 		t.round = round
+		t.serial = in.Mode == "queue"
 		round.threads[botID] = thread
 		t.mentionedMembers = mentions
 		turns = append(turns, t)

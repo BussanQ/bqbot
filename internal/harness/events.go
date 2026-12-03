@@ -97,7 +97,7 @@ func (h *Harness) Snapshot() []Update {
 	sort.Strings(ids)
 	for _, id := range ids {
 		t := h.running[id]
-		u := Update{BotID: id, ThreadID: t.thread.ID, RoomID: t.roomID, ActiveMember: t.roomID != "", Busy: true, Reply: t.visibleReply(), Queued: len(h.queues[id]), Answering: t.askerName}
+		u := Update{RunID: t.reply.ID, BotID: t.bot.ID, ThreadID: t.thread.ID, RoomID: t.roomID, ActiveMember: t.roomID != "", Busy: true, Reply: t.visibleReply(), Queued: len(h.queues[t.bot.ID]), Answering: t.askerName}
 		out = append(out, u)
 		keys := make([]string, 0, len(t.pending))
 		for key := range t.pending {
@@ -121,6 +121,10 @@ func (h *Harness) Snapshot() []Update {
 func (h *Harness) publishLocked(t *turn, u Update) error {
 	h.sequence++
 	u.Sequence = h.sequence
+	u.RunID = t.reply.ID
+	if u.Approval != nil || u.ResolvedApproval != "" {
+		u.ApprovalChat = t.originChat
+	}
 	u.ThreadID = t.thread.ID
 	u.RoomID = t.roomID
 	u.Queued = 0
@@ -141,12 +145,13 @@ func (h *Harness) publishLocked(t *turn, u Update) error {
 	for _, active := range h.running {
 		if match(active) {
 			u.Busy = true
+			u.Running++
+			if t.roomID != "" && active.bot.ID == t.bot.ID {
+				u.ActiveMember = true
+			}
 		}
 	}
 	u.Answering = t.askerName
-	if active := h.running[t.bot.ID]; t.roomID != "" && active != nil {
-		u.ActiveMember = active.roomID == t.roomID
-	}
 	if u.Err != nil {
 		u.Error = u.Err.Error()
 	}

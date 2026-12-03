@@ -14,6 +14,7 @@ import (
 // desktop frame in a long conversation. The stored transcript stays intact.
 func modelHistory(history []store.Message, t *turn, review bool) []driver.HistoryMessage {
 	var messages []driver.HistoryMessage
+	remainingText := 48_000 // retain the tail of long-lived conversations; originals remain searchable
 	remainingResults, remainingFrames, frameBytes := 6, 4, 12<<20
 	for _, m := range slices.Backward(history) {
 		if (m.ID == t.user.ID && !review) || (m.Role != "user" && m.Role != "assistant") {
@@ -75,6 +76,14 @@ func modelHistory(history []store.Message, t *turn, review bool) []driver.Histor
 		if t.roomID != "" && role == "assistant" && m.BotID != "" && m.BotID != t.bot.ID {
 			role = "user"
 		}
+		if remainingText <= 0 || len(messages) >= 120 {
+			break
+		}
+		runes := []rune(text)
+		if len(runes) > remainingText {
+			text = "…" + string(runes[len(runes)-remainingText:])
+		}
+		remainingText -= len(runes)
 		messages = append(messages, driver.HistoryMessage{Role: role, Text: text, Attachments: images})
 	}
 	slices.Reverse(messages)

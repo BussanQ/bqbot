@@ -10,76 +10,56 @@ import (
 	"time"
 )
 
-func TestPiRPCSharedWorkspaceKeepsActiveGrant(t *testing.T) {
-	bin, dir, log := piRPCFake(t, "cancel")
-	firstCtx, cancel := context.WithCancel(context.Background())
-	firstDone := make(chan error, 1)
-	go func() {
-		firstDone <- (&Pi{Bin: bin}).Run(firstCtx, TurnInput{Dir: dir, Text: "first", MCP: &MCPServer{Command: "bqbot", Args: []string{"mcp", "first-grant"}}}, func(Event) {})
-	}()
-	defer func() {
-		cancel()
-		select {
-		case <-firstDone:
-		case <-time.After(5 * time.Second):
-			t.Error("first Pi process did not stop")
-		}
-	}()
+func TestPiRPCSharedWorkspaceKeepsGrantsIndependent(t *testing.T) {
+	bin, dir, log := piRPCFake(t, "parallel")
+	start := func(name string) (context.CancelFunc, <-chan error) {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- (&Pi{Bin: bin}).Run(ctx, TurnInput{Dir: dir, Text: name, MCP: &MCPServer{Command: "bqbot", Args: []string{"mcp", name}}}, func(Event) {})
+		}()
+		return cancel, done
+	}
+	cancelA, doneA := start("test-path-a")
+	defer cancelA()
+	cancelB, doneB := start("test-path-b")
+	defer cancelB()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		data, err := os.ReadFile(log)
-		if err == nil && strings.Contains(string(data), `"id":"bqbot-prompt"`) {
+		data, _ := os.ReadFile(log)
+		if strings.Count(string(data), `"id":"bqbot-prompt"`) == 2 &&
+			strings.Contains(string(data), `"test_grant":"test-path-a"`) &&
+			strings.Contains(string(data), `"test_grant":"test-path-b"`) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("first process never started its prompt")
+			t.Fatal("both independent prompts must start before either finishes")
 		}
 		time.Sleep(time.Millisecond)
 	}
-	path := filepath.Join(dir, ".pi", "mcp.json")
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	cfg := read(t, filepath.Join(dir, ".pi", "mcp.json"))
+	if strings.Contains(cfg, "test-path-") || !strings.Contains(cfg, "${BQBOT_PI_GRANT_FILE}") {
+		t.Fatal("workspace did not use a process-scoped grant")
 	}
-	secondCtx, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer stop()
-	err = (&Pi{Bin: bin}).Run(secondCtx, TurnInput{Dir: dir, Text: "second"}, func(Event) {})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("queued Pi cancellation: %v", err)
+	for i, task := range []struct {
+		cancel context.CancelFunc
+		done   <-chan error
+	}{{cancelA, doneA}, {cancelB, doneB}} {
+		if i == 1 {
+			select {
+			case <-task.done:
+				t.Fatal("stopping one Pi process stopped its peer")
+			default:
+			}
+		}
+		task.cancel()
+		select {
+		case err := <-task.done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Pi did not stop")
+		}
 	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal("waiting Pi removed active grant:", err)
-	}
-	if string(before) != string(after) {
-		t.Fatal("waiting Pi overwrote active grant")
-	}
-	data, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(string(data), `"args":`) != 1 {
-		t.Fatal("second Pi process started before workspace released")
-	}
-}
-
-func TestPiWorkspaceReleaseAndDirectoryIsolation(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	dir := t.TempDir()
-	release, err := lockPiWorkspace(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, err := lockPiWorkspace(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	other()
-	release()
-	next, err := lockPiWorkspace(ctx, dir)
-	if err != nil {
-		t.Fatal("released workspace unavailable:", err)
-	}
-	next()
 }

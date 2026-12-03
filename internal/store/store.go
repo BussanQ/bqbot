@@ -45,6 +45,7 @@ type Bot struct {
 
 // Message is one entry of a bot's transcript.
 type Message struct {
+	RequestID   string              `json:"request_id,omitempty"` // originating user message for a concurrent task
 	BotID       string              `json:"bot_id,omitempty"`
 	ToBotID     string              `json:"to_bot_id,omitempty"` // destination of a bot-to-bot handoff
 	ThreadID    string              `json:"thread_id,omitempty"`
@@ -80,6 +81,7 @@ type Store struct {
 	dir               string
 	mu                sync.Mutex
 	providerMu        sync.Mutex
+	chatIndex         map[string]chatIndexFile // text-only, incrementally rebuilt from authoritative transcripts
 	legacyProviderKey func(string) ([]byte, error)
 }
 
@@ -387,7 +389,9 @@ func (s *Store) read(path string) ([]Message, error) {
 	return readMessages(path)
 }
 
-func readMessages(path string) ([]Message, error) {
+func readMessages(path string) ([]Message, error) { return decodeMessages(path, false) }
+
+func decodeMessages(path string, strict bool) ([]Message, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -401,8 +405,10 @@ func readMessages(path string) ([]Message, error) {
 	sc.Buffer(make([]byte, 64*1024), 32<<20)
 	for sc.Scan() {
 		var m Message
-		if json.Unmarshal(sc.Bytes(), &m) == nil {
+		if err := json.Unmarshal(sc.Bytes(), &m); err == nil {
 			msgs = append(msgs, m)
+		} else if strict {
+			return nil, fmt.Errorf("read transcript %s at message %d: %w", filepath.Base(path), len(msgs)+1, err)
 		}
 	}
 	return msgs, sc.Err()

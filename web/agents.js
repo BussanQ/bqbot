@@ -15,7 +15,7 @@ export const hasTools = (id) => id !== "openai" && id !== "echo";
 
 // Only text can be steered, and existing queued work keeps its FIFO order.
 export function canSteer(c, engine, attachments) {
-  if (!c?.busy || c.closed || c.room_id || c.answering || c.queued || attachments?.length) return false;
+  if (!c?.busy || c.running > 1 || c.closed || c.room_id || c.answering || c.queued || attachments?.length) return false;
   // Older local services omit the capability flag.
   return engine?.steering ?? ["codex", "pi"].includes(engine?.name);
 }

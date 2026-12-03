@@ -31,7 +31,7 @@ type plannedAssignment struct {
 func (h *Harness) coordinate(from *turn, req mcp.CoordinateRequest) ([]assignmentReceipt, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if from.ctx.Err() != nil || h.running[from.bot.ID] != from {
+	if from.ctx.Err() != nil || h.running[from.reply.ID] != from {
 		return nil, context.Canceled
 	}
 	if from.depth >= 4 {

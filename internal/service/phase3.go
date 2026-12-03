@@ -11,25 +11,26 @@ import (
 	"bqbot/internal/store"
 )
 
+func (s *Server) stopChat(w http.ResponseWriter, r *http.Request, id string, room bool) {
+	var req struct {
+		RunID string `json:"run_id"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.RunID != "" {
+		result(w, struct{}{}, s.h.StopRun(id, room, req.RunID))
+		return
+	}
+	s.h.StopThread(id)
+	result(w, struct{}{}, nil)
+}
+
 // phase3Routes shares the same bearer, origin, body limits and decoder as v1.
 func (s *Server) phase3Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/bots/{bot}/threads", s.withBot(func(w http.ResponseWriter, r *http.Request, b store.Bot) {
-		v, e := s.h.Store.Threads(b.ID)
-		result(w, v, e)
-	}))
-	mux.HandleFunc("POST /v1/bots/{bot}/threads", s.withBot(func(w http.ResponseWriter, r *http.Request, b store.Bot) {
-		var req struct {
-			Title string `json:"title"`
-		}
-		if !decode(w, r, &req) {
-			return
-		}
-		if strings.TrimSpace(req.Title) == "" || !safeText(req.Title, 256) {
-			fail(w, invalid("invalid thread title"))
-			return
-		}
-		v, e := s.h.CreateThread(b.ID, req.Title)
-		result(w, v, e)
+		t, e := s.h.Store.Thread(b.ID)
+		result(w, []store.Thread{t}, e)
 	}))
 	mux.HandleFunc("POST /v1/bots/{bot}/clone", s.withBot(func(w http.ResponseWriter, r *http.Request, b store.Bot) {
 		var req struct{}
@@ -51,12 +52,7 @@ func (s *Server) phase3Routes(mux *http.ServeMux) {
 		result(w, struct{}{}, s.h.CloseThread(t.ID))
 	}))
 	mux.HandleFunc("POST /v1/threads/{thread}/stop", s.withThread(func(w http.ResponseWriter, r *http.Request, t store.Thread) {
-		var req struct{}
-		if !decode(w, r, &req) {
-			return
-		}
-		s.h.StopThread(t.ID)
-		result(w, struct{}{}, nil)
+		s.stopChat(w, r, t.ID, false)
 	}))
 	mux.HandleFunc("POST /v1/threads/{thread}/compact", s.withThread(func(w http.ResponseWriter, r *http.Request, t store.Thread) {
 		var req struct{}
@@ -102,12 +98,7 @@ func (s *Server) phase3Routes(mux *http.ServeMux) {
 		result(w, m, e)
 	}))
 	mux.HandleFunc("POST /v1/rooms/{room}/stop", s.withRoom(func(w http.ResponseWriter, r *http.Request, v store.Room) {
-		var req struct{}
-		if !decode(w, r, &req) {
-			return
-		}
-		s.h.StopThread(v.ID)
-		result(w, struct{}{}, nil)
+		s.stopChat(w, r, v.ID, true)
 	}))
 	mux.HandleFunc("POST /v1/rooms/{room}/send", s.withRoom(func(w http.ResponseWriter, r *http.Request, v store.Room) {
 		var req sendRequest

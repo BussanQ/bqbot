@@ -158,7 +158,7 @@ func TestFIFOAndSteerFallback(t *testing.T) {
 		t.Fatal("first")
 	}
 	h.Submit(b, "second", nil, "steer")
-	h.Send(b, "third")
+	h.Submit(b, "third", nil, "queue")
 	if s := h.Snapshot(); len(s) != 1 || s[0].Queued != 2 {
 		t.Fatalf("snapshot %+v", s)
 	}
@@ -242,16 +242,16 @@ func TestApprovalsSnapshotStopAndBroadcast(t *testing.T) {
 	if len(snap) != 2 || snap[1].Approval.Options[0] != "A" {
 		t.Fatalf("snapshot %+v", snap)
 	}
-	if err := h.Approve(b.ID, "question", driver.ApprovalDecision{Outcome: "allow"}); err == nil {
+	if err := h.Approve(b.ID, snap[1].Approval.ID, driver.ApprovalDecision{Outcome: "allow"}); err == nil {
 		t.Fatal("question automatically allowed")
 	}
-	h.Send(b, "queued")
+	h.Submit(b, "queued", nil, "queue")
 	h.Stop(b.ID)
 	u := doneUpdate(t, a, b.ID)
 	if u.Err != nil {
 		t.Fatal(u.Err)
 	}
-	if err := h.Approve(b.ID, "question", driver.ApprovalDecision{Outcome: "answer", Answer: "A"}); err == nil {
+	if err := h.Approve(b.ID, snap[1].Approval.ID, driver.ApprovalDecision{Outcome: "answer", Answer: "A"}); err == nil {
 		t.Fatal("stale approval accepted")
 	}
 	if len(h.Snapshot()) != 0 {
@@ -293,9 +293,11 @@ func TestApprovalPoliciesAndDurability(t *testing.T) {
 			updates, unsub := h.Subscribe()
 			defer unsub()
 			h.Send(b, "go")
+			var approvalID string
 			for {
 				u := receive(t, updates)
 				if u.Approval != nil {
+					approvalID = u.Approval.ID
 					break
 				}
 			}
@@ -304,7 +306,7 @@ func TestApprovalPoliciesAndDurability(t *testing.T) {
 				if tc.kind == "question" {
 					decision = driver.ApprovalDecision{Outcome: "answer", Answer: "yes"}
 				}
-				if err := h.Approve(b.ID, "request", decision); err != nil {
+				if err := h.Approve(b.ID, approvalID, decision); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -321,7 +323,7 @@ func TestApprovalPoliciesAndDurability(t *testing.T) {
 			for _, e := range events {
 				var u Update
 				json.Unmarshal(e.Data, &u)
-				if u.ResolvedApproval == "request" && u.Decision != nil {
+				if u.ResolvedApproval == approvalID && u.Decision != nil {
 					found = true
 				}
 			}
@@ -448,7 +450,7 @@ func TestDeleteWaitsAndPreventsResurrection(t *testing.T) {
 	b := savedBot(t, h)
 	h.Send(b, "active")
 	receive(t, started)
-	h.Send(b, "pending")
+	h.Submit(b, "pending", nil, "queue")
 	deleted := make(chan error, 1)
 	go func() { deleted <- h.DeleteBot(b.ID) }()
 	receive(t, canceled)
@@ -492,6 +494,9 @@ func TestPersistenceFailureSurfaced(t *testing.T) {
 	update := receive(t, updates)
 	if update.Error == "" || update.Err == nil {
 		t.Fatal(update)
+	}
+	if rolledBack := receive(t, updates); rolledBack.Busy || rolledBack.Queued != 0 || rolledBack.Error == "" {
+		t.Fatal("client still shows failed submission as queued", rolledBack)
 	}
 	if h.Busy(b.ID) {
 		t.Fatal("failed admission left running turn")
@@ -597,8 +602,10 @@ func TestQueuedHandoffCancellationNoGhost(t *testing.T) {
 	}})
 	a := r.bot("Ada", "asker", "")
 	b := r.bot("Bo", "test", "")
-	r.h.Send(b, "busy")
-	receive(t, started)
+	for range maxActivePerBot {
+		r.h.Send(b, "busy")
+		receive(t, started)
+	}
 	r.h.Send(a, "ask Bo queued")
 	eventually(t, func() bool { r.h.mu.Lock(); defer r.h.mu.Unlock(); return len(r.h.queues[b.ID]) == 1 })
 	r.h.Stop(a.ID)
@@ -646,7 +653,7 @@ func TestCyclicHandoffsDoNotDeadlock(t *testing.T) {
 	waitJobs(t, r.h)
 }
 
-func TestUserAndHandoffShareFIFO(t *testing.T) {
+func TestUserAndHandoffRunConcurrently(t *testing.T) {
 	starts := make(chan string, 4)
 	release := make(chan struct{}, 4)
 	r := newRig(t, &asker{}, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
@@ -664,16 +671,20 @@ func TestUserAndHandoffShareFIFO(t *testing.T) {
 	r.h.Send(b, "active")
 	receive(t, starts)
 	r.h.Send(b, "user-before")
-	r.h.Send(a, "ask Bo delegated")
-	eventually(t, func() bool { r.h.mu.Lock(); defer r.h.mu.Unlock(); return len(r.h.queues[b.ID]) == 2 })
-	r.h.Send(b, "user-after")
-	for _, want := range []string{"user-before", "delegated", "user-after"} {
-		release <- struct{}{}
-		if got := receive(t, starts); !strings.HasSuffix(got, want) {
-			t.Fatalf("got %q want suffix %q", got, want)
-		}
+	if got := receive(t, starts); got != "user-before" {
+		t.Fatal(got)
 	}
-	release <- struct{}{}
+	r.h.Send(a, "ask Bo delegated")
+	if got := receive(t, starts); !strings.HasSuffix(got, "delegated") {
+		t.Fatal(got)
+	}
+	r.h.Send(b, "user-after")
+	if got := receive(t, starts); got != "user-after" {
+		t.Fatal(got)
+	}
+	for range 4 {
+		release <- struct{}{}
+	}
 	eventually(t, func() bool { return !r.h.Busy(a.ID) && !r.h.Busy(b.ID) })
 }
 
@@ -696,6 +707,7 @@ func TestQueuedCancellationBeforeExecution(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	h.mu.Lock()
 	queued := newTurn(ctx, b, store.Message{ID: store.NewID(), Role: "user", Text: "ghost", At: time.Now()}, nil)
+	queued.serial = true
 	if err := h.enqueueLocked(queued); err != nil {
 		t.Fatal(err)
 	}

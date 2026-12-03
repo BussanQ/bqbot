@@ -49,6 +49,7 @@ func (h *Harness) prepareExternal(t *turn, in *driver.TurnInput) (func(), error)
 	group := &externalGroup{tools: map[string]externalTool{}}
 	if in.MCP != nil && t.user.From == "" && t.thread.AskerID == "" && !t.wake {
 		group.tools[mcp.ToolMemory] = h.memoryTool(t)
+		group.tools["external_chat_history"] = h.chatHistoryTool(t)
 	}
 	cleanup := func() { group.close() }
 	add := func(id string, config mcpgateway.Config) error {

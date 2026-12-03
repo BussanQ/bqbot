@@ -8,13 +8,15 @@ import (
 
 // ApprovalRequest asks the person to authorize a tool or answer a question.
 type ApprovalRequest struct {
-	ID       string          `json:"id"`
-	Kind     string          `json:"kind"` // tool, question or takeover
-	Tool     string          `json:"tool,omitempty"`
-	Input    json.RawMessage `json:"input,omitempty"`
-	Question string          `json:"question,omitempty"`
-	Target   string          `json:"target,omitempty"` // workspace tab for human takeover
-	Options  []string        `json:"options,omitempty"`
+	BotID     string          `json:"bot_id,omitempty"`     // issuing bot, assigned by the harness
+	MessageID string          `json:"message_id,omitempty"` // user message that initiated this work
+	ID        string          `json:"id"`
+	Kind      string          `json:"kind"` // tool, question or takeover
+	Tool      string          `json:"tool,omitempty"`
+	Input     json.RawMessage `json:"input,omitempty"`
+	Question  string          `json:"question,omitempty"`
+	Target    string          `json:"target,omitempty"` // workspace tab for human takeover
+	Options   []string        `json:"options,omitempty"`
 }
 
 // ApprovalDecision is a single-use answer to an approval request.

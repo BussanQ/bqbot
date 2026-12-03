@@ -396,33 +396,6 @@ kbd {
   background: var(--accent);
   margin-left: auto;
 }
-.thread-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  width: calc(100% - 40px);
-  margin-left: 40px;
-  padding: 8px 8px;
-  font-size: 14px;
-  line-height: 20px;
-  color: var(--muted);
-  text-align: left;
-  border-left: 1px solid var(--line);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.thread-row.active {
-  color: var(--accent);
-  font-weight: 600;
-}
-.thread-row:hover {
-  color: var(--text);
-}
-.thread-row svg {
-  width: 12px;
-  height: 12px;
-}
 .room-row {
   font-size: 14px;
   line-height: 20px;
@@ -555,6 +528,11 @@ kbd {
   flex-direction: column;
   position: relative;
 }
+#older-messages {
+  display: block;
+  margin: 0 auto 12px;
+}
+#older-messages[hidden] { display: none; }
 .message-scroll {
   flex: 1;
   min-height: 0;

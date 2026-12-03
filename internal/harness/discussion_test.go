@@ -104,11 +104,15 @@ func TestRoomDiscussionPeerRepliesAndSilentPass(t *testing.T) {
 	}
 }
 
-func TestRoomQueuedMessageIsolationAndStop(t *testing.T) {
-	inputs := make(chan driver.TurnInput, 8)
-	output := make(chan string)
+func TestRoomParallelRequestsIsolateTheirPeerReviews(t *testing.T) {
+	type call struct {
+		in     driver.TurnInput
+		output chan string
+	}
+	inputs := make(chan call, 8)
 	h := testHarness(t, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
-		inputs <- in
+		output := make(chan string, 1)
+		inputs <- call{in, output}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -129,19 +133,37 @@ func TestRoomQueuedMessageIsolationAndStop(t *testing.T) {
 	if _, err := h.SendRoom(room.ID, "first", nil); err != nil {
 		t.Fatal(err)
 	}
-	receive(t, inputs)
+	first := receive(t, inputs)
 	if _, err := h.SendRoom(room.ID, "second", nil); err != nil {
 		t.Fatal(err)
 	}
-	output <- "Friday"
-	peer := receive(t, inputs)
-	if !peer.RoomReview || len(peer.History) != 2 || peer.History[0].Text != "first" || peer.History[1].Text != "ada: Friday" {
-		t.Fatalf("mixed overlapping submissions: %+v", peer)
+	second := receive(t, inputs)
+	if second.in.Text != "second" {
+		t.Fatal(second.in.Text)
 	}
-	output <- "agreed"
-	next := receive(t, inputs)
-	if next.Text != "second" || len(next.History) != 3 || next.History[2].Text != "bo: agreed" {
-		t.Fatalf("next round lost the peer's answer: %+v", next)
+	second.output <- "Saturday"
+	peer2 := receive(t, inputs)
+	first.output <- "Friday"
+	peer1 := receive(t, inputs)
+	for _, pair := range []struct {
+		in         driver.TurnInput
+		own, other string
+	}{{peer1.in, "Friday", "Saturday"}, {peer2.in, "Saturday", "Friday"}} {
+		if !pair.in.RoomReview {
+			t.Fatal("peer did not review the triggering round")
+		}
+		var seen bool
+		for _, m := range pair.in.History {
+			if strings.Contains(m.Text, pair.other) {
+				t.Fatal("unrelated concurrent reply in peer history")
+			}
+			if strings.Contains(m.Text, pair.own) {
+				seen = true
+			}
+		}
+		if !seen {
+			t.Fatal("missing peer reply")
+		}
 	}
 	h.StopThread(room.ID)
 	waitJobs(t, h)

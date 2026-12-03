@@ -24,6 +24,9 @@ func (hd *handoff) allowedTarget(from *turn, id string) bool {
 // A tool grant can see its bot's private threads, handoffs it asked for, and
 // threads in its current room. It cannot enumerate unrelated private threads.
 func (hd *handoff) allowedThread(from *turn, t store.Thread) bool {
+	if t.Kind == "merged" {
+		return false
+	}
 	if from.roomID != "" {
 		return t.RoomID == from.roomID
 	}
@@ -100,7 +103,7 @@ func (hd *handoff) serveCloseThread(w http.ResponseWriter, r *http.Request) {
 	for j := range hd.h.jobs {
 		if j.threadID == thread.ID || j.target.thread.ID == thread.ID {
 			for _, t := range []*turn{j.target, j.wake} {
-				if t != nil && hd.h.running[t.bot.ID] == t {
+				if t != nil && hd.h.running[t.reply.ID] == t {
 					active = true
 				}
 			}

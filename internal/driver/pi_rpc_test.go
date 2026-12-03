@@ -29,7 +29,11 @@ func TestPiRPCHelperProcess(t *testing.T) {
 		panic(err)
 	}
 	defer log.Close()
-	json.NewEncoder(log).Encode(map[string]any{"args": os.Args})
+	entry := map[string]any{"args": os.Args}
+	if mode == "parallel" {
+		entry["test_grant"] = os.Getenv("BQBOT_PI_GRANT_FILE")
+	}
+	json.NewEncoder(log).Encode(entry)
 	for i, arg := range os.Args {
 		if arg == "--extension" && i+1 < len(os.Args) && os.Args[i+1] != "builtin:mcp" {
 			b, err := os.ReadFile(os.Args[i+1])
@@ -77,7 +81,7 @@ func TestPiRPCHelperProcess(t *testing.T) {
 				out.Encode(map[string]any{"type": "message_end", "message": map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "hello"}}}})
 				out.Encode(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant", "content": []any{}}})
 			}
-			if mode == "cancel" || mode == "steer" {
+			if mode == "cancel" || mode == "steer" || mode == "parallel" {
 				continue
 			}
 			out.Encode(map[string]any{"type": "extension_ui_request", "id": "tool-1", "method": "confirm", "title": "bqbot.tool.v1", "message": `{"kind":"tool","tool":"write","input":{"path":"a.txt","content":"hi"}}`})

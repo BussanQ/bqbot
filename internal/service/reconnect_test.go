@@ -44,7 +44,7 @@ pending:
 		t.Fatalf("pending snapshot %+v, %v", snapshot, err)
 	}
 	// The client's event stream is disconnected while another client approves.
-	if err := client.Approve(b.ID, "permission", driver.ApprovalDecision{Outcome: "allow"}); err != nil {
+	if err := client.Approve(b.ID, snapshot[0].Approvals[0].ID, driver.ApprovalDecision{Outcome: "allow"}); err != nil {
 		t.Fatal(err)
 	}
 	for {

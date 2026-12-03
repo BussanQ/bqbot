@@ -17,7 +17,7 @@ test("a busy private chat can steer only while text can enter the active turn", 
   const bot = { name: "pi", steering: true };
   const busy = { busy: true };
   assert.equal(canSteer(busy, bot, []), true);
-  for (const change of [{ busy: false }, { room_id: "team" }, { queued: 1 }, { closed: true }, { answering: "another bot" }]) {
+  for (const change of [{ busy: false }, { room_id: "team" }, { running: 2 }, { queued: 1 }, { closed: true }, { answering: "another bot" }]) {
     assert.equal(canSteer({ ...busy, ...change }, bot, []), false);
   }
   assert.equal(canSteer(busy, bot, [{ name: "screen.png" }]), false);

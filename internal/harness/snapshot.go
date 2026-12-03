@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// FullSnapshot reconciles all private, delegated and channel conversations at
+// FullSnapshot reconciles visible private chats and channels at
 // one runtime sequence, including idle persisted replies and pending approvals.
 func (h *Harness) FullSnapshot() ([]Update, error) {
 	h.mu.Lock()
@@ -16,23 +16,18 @@ func (h *Harness) FullSnapshot() ([]Update, error) {
 	}
 	var updates []Update
 	for _, b := range bots {
-		threads, e := h.Store.Threads(b.ID)
+		thread, e := h.Store.Thread(b.ID)
 		if e != nil {
 			return nil, e
 		}
-		for _, thread := range threads {
-			if thread.RoomID != "" {
-				continue
-			}
-			messages, e := h.Store.ThreadTranscript(thread.ID)
-			if e != nil {
-				return nil, e
-			}
-			botCopy, threadCopy := b, thread
-			u := Update{BotID: b.ID, Bot: &botCopy, ThreadID: thread.ID, Thread: &threadCopy, Sync: true, Sequence: h.sequence, Messages: messages}
-			h.snapshotWorkLocked(&u, func(t *turn) bool { return t.thread.ID == thread.ID })
-			updates = append(updates, u)
+		messages, e := h.Store.ThreadTranscript(b.ID)
+		if e != nil {
+			return nil, e
 		}
+		u := Update{BotID: b.ID, Bot: &b, ThreadID: b.ID, Thread: &thread, Sync: true, Sequence: h.sequence, Messages: messages}
+		h.snapshotWorkLocked(&u, func(t *turn) bool { return t.thread.ID == b.ID && t.roomID == "" })
+		h.addDelegatedApprovalsLocked(&u, b.ID)
+		updates = append(updates, u)
 	}
 	rooms, err := h.Store.Rooms()
 	if err != nil {
@@ -47,12 +42,12 @@ func (h *Harness) FullSnapshot() ([]Update, error) {
 		allMessages := append([]store.Message(nil), messages...)
 		var queued []store.Message
 		queuedTurns := 0
-		busy := false
+		running := 0
 		// Every room snapshot projection carries all partial replies, so consumers
 		// replacing a room transcript cannot lose another concurrent speaker.
-		for _, b := range bots {
-			if t := h.running[b.ID]; t != nil && t.roomID == room.ID {
-				busy = true
+		for _, t := range h.running {
+			if t.roomID == room.ID {
+				running++
 				if reply := t.visibleReply(); reply != nil {
 					allMessages = append(allMessages, *reply)
 				}
@@ -71,7 +66,7 @@ func (h *Harness) FullSnapshot() ([]Update, error) {
 				}
 			}
 		}
-		u := Update{RoomID: room.ID, Room: &roomCopy, Sync: true, Sequence: h.sequence, Messages: allMessages, Busy: busy || queuedTurns > 0, Queued: queuedTurns, QueuedMessages: queued}
+		u := Update{RoomID: room.ID, Room: &roomCopy, Sync: true, Sequence: h.sequence, Messages: allMessages, Running: running, Busy: running != 0 || queuedTurns > 0, Queued: queuedTurns, QueuedMessages: queued}
 		// A channel can have several active speakers. Each active reply gets its own
 		// update so one speaker cannot overwrite another during reconciliation.
 		updates = append(updates, u)
@@ -82,7 +77,8 @@ func (h *Harness) FullSnapshot() ([]Update, error) {
 				v.Messages = allMessages
 				v.QueuedMessages = queued
 				v.Queued = queuedTurns
-				v.Busy = busy || queuedTurns > 0
+				v.Busy = running != 0 || queuedTurns > 0
+				v.Running = running
 				updates = append(updates, v)
 			}
 		}
@@ -98,7 +94,10 @@ func (h *Harness) snapshotWorkLocked(u *Update, match func(*turn) bool) {
 		u.Busy = true
 		u.ActiveMember = t.roomID != ""
 		u.Answering = t.askerName
-		u.Reply = t.visibleReply()
+		u.Running++
+		if reply := t.visibleReply(); reply != nil {
+			u.LiveReplies = append(u.LiveReplies, *reply)
+		}
 		if !t.recorded && !t.roomUserRecorded {
 			u.Messages = append(u.Messages, *clone(t.user))
 		}
@@ -109,12 +108,32 @@ func (h *Harness) snapshotWorkLocked(u *Update, match func(*turn) bool) {
 			u.Approvals = append(u.Approvals, req)
 		}
 	}
+	slices.SortFunc(u.LiveReplies, func(a, b store.Message) int { return a.At.Compare(b.At) })
+	if len(u.LiveReplies) == 1 {
+		u.Reply = clone(u.LiveReplies[0])
+	}
 	for _, q := range h.queues {
 		for _, t := range q {
 			if match(t) {
+				u.Busy = true
 				u.Queued++
 				u.QueuedMessages = append(u.QueuedMessages, *clone(t.user))
 			}
+		}
+	}
+}
+
+// Delegations can need a human decision after the originating turn finishes.
+func (h *Harness) addDelegatedApprovalsLocked(u *Update, chat string) {
+	for _, t := range h.running {
+		if t.originChat != chat || t.thread.ID == chat || t.roomID != "" {
+			continue
+		}
+		for _, p := range t.pending {
+			req := p.request
+			req.Input = slices.Clone(req.Input)
+			req.Options = slices.Clone(req.Options)
+			u.Approvals = append(u.Approvals, req)
 		}
 	}
 }
@@ -143,13 +162,10 @@ func (h *Harness) ConversationSnapshot(id string, room bool) (Update, error) {
 		return t.roomID == "" && t.thread.ID == id
 	}
 	h.snapshotWorkLocked(&u, matches)
-	for _, t := range h.running {
-		if matches(t) {
-			if reply := t.visibleReply(); reply != nil {
-				u.Messages = append(u.Messages, *reply)
-			}
-		}
+	if !room {
+		h.addDelegatedApprovalsLocked(&u, id)
 	}
+	u.Messages = append(u.Messages, u.LiveReplies...)
 	// A room's concurrently running turns can refer to the same user message.
 	seen := make(map[string]bool, len(u.Messages))
 	u.Messages = slices.DeleteFunc(u.Messages, func(m store.Message) bool {

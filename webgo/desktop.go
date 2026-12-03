@@ -78,6 +78,8 @@ type webConversation struct {
 	Messages      []store.Message `json:"messages"`
 	Pending       []store.Message `json:"pending"`
 	Approvals     []webApproval   `json:"approvals"`
+	Running       int             `json:"running"`
+	ActiveReplies []string        `json:"active_replies,omitempty"`
 	Busy          bool            `json:"busy"`
 	Queued        int             `json:"queued"`
 	Answering     string          `json:"answering"`
@@ -86,16 +88,15 @@ type webConversation struct {
 }
 
 type webState struct {
-	Bots         []store.Bot               `json:"bots"`
-	Rooms        []store.Room              `json:"rooms"`
-	Threads      map[string][]store.Thread `json:"threads"`
-	Engines      []service.Engine          `json:"engines"`
-	Probing      bool                      `json:"probing"`
-	ProbeError   string                    `json:"probe_error,omitempty"`
-	Selected     string                    `json:"selected"`
-	Conversation *webConversation          `json:"conversation"`
-	Unread       map[string]int            `json:"unread"`
-	Status       string                    `json:"status"`
+	Bots         []store.Bot      `json:"bots"`
+	Rooms        []store.Room     `json:"rooms"`
+	Engines      []service.Engine `json:"engines"`
+	Probing      bool             `json:"probing"`
+	ProbeError   string           `json:"probe_error,omitempty"`
+	Selected     string           `json:"selected"`
+	Conversation *webConversation `json:"conversation"`
+	Unread       map[string]int   `json:"unread"`
+	Status       string           `json:"status"`
 }
 
 // State marshals while holding the lock, so serialization cannot race a stream.
@@ -103,7 +104,7 @@ func (d *Desktop) State() (json.RawMessage, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	a := d.app
-	s := webState{Bots: a.bots, Rooms: a.rooms, Threads: a.botThreads, Engines: a.catalog, Probing: a.probing, ProbeError: a.probeError, Selected: a.selected, Unread: map[string]int{}, Status: a.status}
+	s := webState{Bots: a.bots, Rooms: a.rooms, Engines: a.catalog, Probing: a.probing, ProbeError: a.probeError, Selected: a.selected, Unread: map[string]int{}, Status: a.status}
 	var t *thread
 	if a.selectedRoom != "" {
 		t = a.roomConversation(a.selectedRoom)
@@ -111,7 +112,7 @@ func (d *Desktop) State() (json.RawMessage, error) {
 		t = a.thread(a.conversationID())
 	}
 	if t != nil {
-		c := &webConversation{ID: t.id, BotID: t.botID, RoomID: t.roomID, Messages: append([]store.Message{}, t.msgs...), Pending: t.pendingMessages, Busy: t.busy, Queued: t.queued, Answering: t.answering}
+		c := &webConversation{ID: t.id, BotID: t.botID, RoomID: t.roomID, Messages: append([]store.Message{}, t.msgs...), Pending: t.pendingMessages, Busy: t.busy, Running: t.running, Queued: t.queued, Answering: t.answering}
 		for _, b := range a.bots {
 			if t.active[b.ID] {
 				c.ActiveMembers = append(c.ActiveMembers, b.ID)
@@ -130,7 +131,9 @@ func (d *Desktop) State() (json.RawMessage, error) {
 		merge(t.live)
 		for _, m := range t.lives {
 			merge(m)
+			c.ActiveReplies = append(c.ActiveReplies, m.ID)
 		}
+		slices.Sort(c.ActiveReplies)
 		sort.SliceStable(c.Messages, func(i, j int) bool { return c.Messages[i].At.Before(c.Messages[j].At) })
 		for _, card := range t.approvals {
 			c.Approvals = append(c.Approvals, webApproval{BotID: card.botID, Request: card.request})
@@ -153,6 +156,7 @@ func (d *Desktop) State() (json.RawMessage, error) {
 
 // WebAction is an explicit command vocabulary, never an arbitrary HTTP proxy.
 type WebAction struct {
+	RunID       string                           `json:"run_id,omitempty"`
 	Kind        string                           `json:"kind"`
 	ID          string                           `json:"id"`
 	BotID       string                           `json:"bot_id"`
@@ -192,12 +196,12 @@ func (d *Desktop) Action(r WebAction) (json.RawMessage, error) {
 			}
 			a.selectRoom(r.ID)
 		} else {
-			meta, ok := a.threadMeta(r.ID)
+			b, ok := a.bot(r.ID)
 			if !ok {
 				return nil, errors.New("conversation not found")
 			}
-			a.selectThread(meta)
-			if b, ok := a.bot(meta.BotID); ok && b.Unread {
+			a.selectBot(b.ID)
+			if b.Unread {
 				b.Unread = false
 				if !a.persistBot(b) {
 					return nil, errors.New(a.status)
@@ -214,7 +218,7 @@ func (d *Desktop) Action(r WebAction) (json.RawMessage, error) {
 			}
 			t = a.roomConversation(r.ID)
 		} else {
-			if _, ok := a.threadMeta(r.ID); !ok {
+			if _, ok := a.bot(r.ID); !ok {
 				return nil, errors.New("conversation not found")
 			}
 			t = a.thread(r.ID)
@@ -225,7 +229,9 @@ func (d *Desktop) Action(r WebAction) (json.RawMessage, error) {
 			return nil, errors.New(a.statusOr("请输入消息或添加附件。"))
 		}
 	case "stop":
-		if r.Scope == "room" {
+		if r.RunID != "" {
+			err = a.api.StopRun(r.Scope, r.ID, r.RunID)
+		} else if r.Scope == "room" {
 			err = a.api.StopRoom(r.ID)
 		} else {
 			err = a.api.StopThread(r.ID)
@@ -240,7 +246,7 @@ func (d *Desktop) Action(r WebAction) (json.RawMessage, error) {
 		}
 		err = a.api.SaveBot(r.Bot)
 		if err == nil && !exists {
-			a.selected, a.selectedThread, a.selectedRoom = r.Bot.ID, r.Bot.ID, ""
+			a.selected, a.selectedRoom = r.Bot.ID, ""
 		}
 		refresh = true
 	case "set-primary":
@@ -255,16 +261,6 @@ func (d *Desktop) Action(r WebAction) (json.RawMessage, error) {
 		}
 	case "clone-bot":
 		result, err = a.api.CloneBot(r.ID)
-		refresh = true
-	case "create-thread":
-		var meta store.Thread
-		meta, err = a.api.CreateThread(r.BotID, r.Text)
-		if err == nil {
-			a.refreshThreads(r.BotID)
-			a.selectThread(meta)
-		}
-	case "close-thread":
-		err = a.api.CloseThread(r.ID)
 		refresh = true
 	case "compact":
 		result, err = a.api.CompactThread(r.ID)

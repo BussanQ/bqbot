@@ -150,8 +150,11 @@ func (relay) Binary() string { return "" }
 func (relay) Run(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
 	if strings.HasPrefix(in.Text, "Handoff completed by ") {
 		_, result, ok := strings.Cut(in.Text, "\n\n")
-		if !ok || in.MCP != nil {
-			return errors.New("invalid completion turn")
+		if !ok || result == "" {
+			return errors.New("handoff completion has no result")
+		}
+		if in.MCP == nil {
+			return errors.New("handoff completion has no tools for requesting rework")
 		}
 		emit(driver.Event{Kind: driver.EvText, Text: "Bo said: " + result})
 		return nil
@@ -313,7 +316,7 @@ func TestToolsFoldAndCopy(t *testing.T) {
 	}
 }
 
-func TestSessionsView(t *testing.T) {
+func TestHandoffsHaveNoSeparateChatEntry(t *testing.T) {
 	a, _ := testApp(t)
 	ada := store.Bot{ID: store.NewID(), Name: "Ada", Engine: "echo"}
 	bo := store.Bot{ID: store.NewID(), Name: "Bo", Engine: "echo"}
@@ -323,10 +326,7 @@ func TestSessionsView(t *testing.T) {
 	testStore(a).AppendHandoff(bo.ID, ada.ID, store.Message{ID: "h2", Role: "assistant", Text: "four"})
 	a.bots, a.selected = []store.Bot{ada, bo}, bo.ID
 	tt := ui.NewTester(a.view, 1000, 700)
-	if err := tt.Click("Handoff sessions"); err != nil {
-		t.Fatal(err)
-	}
-	if !tt.HasText("what is 2+2?") || !tt.HasText("four") {
-		t.Errorf("texts %q", tt.Texts())
+	if err := tt.Click("Handoff sessions"); err == nil || tt.HasText("what is 2+2?") {
+		t.Fatal("internal delegations exposed as a second chat")
 	}
 }

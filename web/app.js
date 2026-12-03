@@ -72,10 +72,9 @@ const bridge = (method, ...args) => client
   ? client.then(module => module.clientCall(method, ...args))
   : window.mygo.call("Desktop." + method, ...args);
 const action = (payload) => bridge("Action", payload);
-let state = { bots: [], rooms: [], threads: {}, engines: [], unread: {} },
+let state = { bots: [], rooms: [], engines: [], unread: {} },
   conversationKey = "",
   showHidden = false,
-  showClosed = false,
   detailsOpen = false;
 const workDirs = new Map();
 let refreshing = false,
@@ -97,10 +96,6 @@ const botByID = (id) => (state.bots || []).find((b) => b.id === id) ||
 const currentBot = () => botByID(state.conversation?.bot_id || state.selected);
 const currentRoom = () =>
   (state.rooms || []).find((r) => r.id === state.conversation?.room_id);
-const currentMeta = () =>
-  Object.values(state.threads || {})
-    .flatMap((x) => x || [])
-    .find((t) => t.id === state.conversation?.id);
 const chatMedia = bindChatMedia({
   messages: $("messages"), pending: $("pending"), viewer: $("image-viewer"),
   findMessage: (id) => state.conversation?.messages?.find(m => m.id === id),
@@ -111,8 +106,6 @@ const scope = (c) => ({
 });
 const avatar = (b = {}, large = false) =>
   `<span class="avatar${large ? " large" : ""}" data-engine="${esc(b.engine || "echo")}">${esc(b.avatar || (b.engine === "bqbot" && b.name === "bqbot" ? "bq" : (b.name || "B").slice(0, 1).toUpperCase()))}</span>`;
-const niceTitle = (t) =>
-  t.title === "Main" ? "默认对话" : t.title || "新对话";
 const time = (at) =>
   at
     ? new Date(at).toLocaleTimeString("zh-CN", {
@@ -206,7 +199,7 @@ function render() {
     mentions.close();
     closeAttachmentMenu();
     conversationKey = key;
-    $("send-mode").value = "queue";
+    $("send-mode").value = "";
     $("draft").value = drafts.get(key) || "";
     resizeDraft();
     messageSignature = "";
@@ -220,6 +213,7 @@ function render() {
   for (const directory of document.querySelectorAll("[data-agent-directory]"))
     renderAgentDirectory(directory, state, icon);
   if ($("dialog").open) syncAgentFields?.();
+  $("older-messages").hidden = !c?.older_before;
   renderMessages(changed);
   renderApprovals();
   renderComposer();
@@ -235,11 +229,9 @@ function renderNavigation() {
   const sig = JSON.stringify([
     state.bots,
     state.rooms,
-    state.threads,
     state.unread,
     conversationKey,
     showHidden,
-    showClosed,
   ]);
   if (sig === navSignature) return;
   navSignature = sig;
@@ -252,13 +244,8 @@ function renderNavigation() {
         .map((b) => {
           const selected =
             state.conversation?.bot_id === b.id && !state.conversation?.room_id;
-          const unread =
-            b.unread ||
-            (state.threads[b.id] || []).some((t) => state.unread[t.id] > 0);
-          const threads = selected
-            ? (state.threads[b.id] || []).filter((t) => !t.room_id && (showClosed || !t.closed))
-            : [];
-          return `<button class="agent-row ${selected ? "selected" : ""}" data-select="${esc(b.id)}" aria-current="${selected ? "page" : "false"}">${avatar(b)}<span class="agent-label"><span class="agent-name">${esc(b.name)}${b.pinned ? " ·" : ""}</span><span class="agent-meta">${b.primary ? "主 Bot · " : ""}${esc(agentName(b.engine))}${b.hidden ? " · 已隐藏" : ""}</span></span>${unread ? '<span class="nav-dot" aria-label="未读"></span>' : ""}</button>${threads.length > 1 ? threads.map((t) => `<button class="thread-row ${conversationKey === t.id ? "active" : ""}" data-select="${esc(t.id)}">${icon(t.closed ? "archive" : "chat")}${esc(niceTitle(t))}${t.asker_id ? " ↗" : ""}</button>`).join("") : ""}`;
+          const unread = b.unread || state.unread[b.id] > 0;
+          return `<button class="agent-row ${selected ? "selected" : ""}" data-select="${esc(b.id)}" aria-current="${selected ? "page" : "false"}">${avatar(b)}<span class="agent-label"><span class="agent-name">${esc(b.name)}${b.pinned ? " ·" : ""}</span><span class="agent-meta">${b.primary ? "主 Bot · " : ""}${esc(agentName(b.engine))}${b.hidden ? " · 已隐藏" : ""}</span></span>${unread ? '<span class="nav-dot" aria-label="未读"></span>' : ""}</button>`;
         })
         .join("")
     : '<p class="nav-empty">添加一位伙伴，<br>开启你的第一段对话。</p>';
@@ -276,8 +263,7 @@ function renderNavigation() {
 function renderHeader() {
   const b = currentBot(),
     r = currentRoom(),
-    c = state.conversation,
-    meta = currentMeta();
+    c = state.conversation;
   const button = $("conversation-config");
   $("empty-title").hidden = !!c;
   button.hidden = !c;
@@ -287,9 +273,7 @@ function renderHeader() {
 
   const engine = state.engines?.find((e) => e.name === b?.engine);
   const missingCLI = !r && engine?.available === false && hasTools(engine.name);
-  const name = r?.name || b?.name || "对话";
-  const thread = !r && meta && meta.id !== meta.bot_id ? niceTitle(meta) : "";
-  const title = thread && thread !== name ? `${name} / ${thread}` : name;
+  const title = r?.name || b?.name || "对话";
   const engineSettings = !client && (missingCLI || b?.engine === "bqbot");
   const label = r ? (client ? "查看群成员" : "编辑协作空间")
     : engineSettings ? (missingCLI ? "配置 CLI" : "模型服务") : "伙伴配置";
@@ -298,7 +282,7 @@ function renderHeader() {
   button.setAttribute("aria-label", `${title} · ${label}`);
   $("conversation-avatar").innerHTML = r ? `<span class="avatar">${icon("hash")}</span>` : avatar(b);
   $("conversation-name").textContent = title;
-  const status = c.closed ? "只读会话" : waitingForUser(c) || (c.busy ? (r ? "讨论中" : "正在回复") :
+  const status = waitingForUser(c) || (c.busy ? (c.running > 1 ? `同时处理 ${c.running} 项任务` : r ? "讨论中" : "正在回复") :
     missingCLI ? "未检测到 CLI" : "");
   $("conversation-status").textContent = status;
   $("conversation-status").hidden = !status;
@@ -348,41 +332,49 @@ function messageExcerpt(m) {
   const text = m.text?.trim() || (m.attachments?.length ? (m.attachments[0].mime === "application/octet-stream" ? "[文件] " : "[图片] ") + (m.attachments[0].name || "") : m.tools?.[0] || "");
   return Array.from(text.replace(/\s+/gu, " ")).slice(0, 160).join("");
 }
-function messageHTML(m) {
+function messageHTML(m, active, ref) {
   const author = messageAuthor(m);
   const human = m.role === "user" && !m.from;
   const b = botByID(m.bot_id) || { name: author };
   const destination = m.to_bot_id ? `<small class="handoff-to">转给 ${esc(botByID(m.to_bot_id)?.name || m.to_bot_id)}</small>` : "";
-  const ref = m.reply_to;
   const quote = ref ? `<button class="message-quote" data-jump-message="${esc(ref.id)}" title="查看原消息"><strong>${esc(ref.author || "你")}</strong><span>${esc(ref.text)}</span></button>` : "";
   const reply = !state.conversation?.closed && (m.text || m.attachments?.length || m.tools?.length)
     ? `<button class="icon-button" data-reply-message="${esc(m.id)}" aria-label="回复这条消息" title="回复这条消息">${icon("reply")}</button>` : "";
   const speak = m.role === "assistant" ? `<button class="icon-button" data-speak-message="${esc(m.id)}" aria-label="朗读回复" title="朗读回复">${icon("sound")}</button>` : "";
   const inlineImages = new Set();
+  const stop = active ? `<button class="icon-button" data-stop-run="${esc(m.id)}" aria-label="停止这项任务" title="停止这项任务">${icon("stop")}</button>` : "";
   const content = markdown(m.text, {attachments: m.attachments, loadedImages: chatMedia.loadedImages, inlineImages});
   return `${human ? `<span class="avatar">${icon("user")}</span>` : avatar(b)}<div class="message-content">
     <div class="message-heading"><strong>${esc(author)}</strong>${destination}<time>${time(m.at)}</time>
-    <div class="message-actions">${reply}<button class="icon-button" data-copy-message="${esc(m.id)}" aria-label="复制消息" title="复制消息">${icon("copy")}</button>${speak}</div></div>
+    <div class="message-actions">${stop}${reply}<button class="icon-button" data-copy-message="${esc(m.id)}" aria-label="复制消息" title="复制消息">${icon("copy")}</button>${speak}</div></div>
     ${quote}<div class="markdown">${content}</div>${attachmentsHTML(m.attachments, {inlineImages})}${toolLinesHTML(m)}</div>`;
 }
 function renderMessages(changed) {
   const c = state.conversation,
     stick = changed || nearBottom();
   const messages = c?.messages || [],
-    sig = JSON.stringify([messages, c?.pending, c?.busy, c?.closed]);
+    sig = JSON.stringify([messages, c?.pending, c?.busy, c?.closed, c?.active_replies]);
   if (sig !== messageSignature) {
     messageSignature = sig;
     const existing = new Map(
       [...$("messages").children].map((el) => [el.dataset.id, el]),
     );
+    const activeReplies = new Set(c?.active_replies);
+    const byID = new Map(messages.map(m => [m.id, m]));
+    let lastRequest;
     for (const [index, m] of messages.entries()) {
+      if (m.role === "user" && !m.from) lastRequest = m.id;
+      const original = m.request_id !== lastRequest && byID.get(m.request_id);
+      const ref = m.reply_to || (original && {
+        id: original.id, author: messageAuthor(original), text: messageExcerpt(original),
+      });
       let el = existing.get(m.id);
       if (!el) {
         el = document.createElement("article");
         el.dataset.id = m.id;
       }
       existing.delete(m.id);
-      const signature = JSON.stringify([{...m, attachments: undefined}, messageAuthor(m), !!c.closed]);
+      const signature = JSON.stringify([{...m, attachments: undefined}, messageAuthor(m), !!c.closed, activeReplies.has(m.id), ref]);
       const previous = el._attachments || [], current = m.attachments || [];
       if (el._signature !== signature || previous.length !== current.length ||
           current.some((a, i) => a.name !== previous[i].name || a.mime !== previous[i].mime || a.data !== previous[i].data)) {
@@ -397,7 +389,7 @@ function renderMessages(changed) {
             : m.role === "error"
               ? "error"
               : "assistant");
-        el.innerHTML = messageHTML(m);
+        el.innerHTML = messageHTML(m, activeReplies.has(m.id), ref);
         el._signature = signature;
         el._attachments = current;
         el.querySelectorAll(".html-source, .chat-document").forEach((d, i) => { if (disclosure[i]) d.open = true; });
@@ -451,15 +443,11 @@ function renderComposer() {
   }
   $("draft").placeholder = !c
     ? "添加 AI 伙伴，开始第一段对话。"
-    : c.closed
-      ? "这段会话为只读，可新建对话继续。"
-      : c.busy
-        ? (steerable ? "加入队列，或向当前轮次追加指令…" : "继续输入，消息会加入队列…")
-        : `发消息给 ${currentRoom()?.name || b?.name || "伙伴"}…`;
+    : `发消息给 ${currentRoom()?.name || b?.name || "伙伴"}…`;
   $("attach").disabled = disabled;
   modelPicker.render(b, !disabled && !!b && !c.room_id, !!c?.room_id);
   $("send-mode").hidden = !steerable;
-  if ($("send-mode").hidden) $("send-mode").value = "queue";
+  if ($("send-mode").hidden) $("send-mode").value = "";
   $("steer-hint").hidden = $("send-mode").hidden;
   $("steer-hint").textContent = /Mac/i.test(navigator.platform) ? "⌘ Enter 追加指令" : "Ctrl Enter 追加指令";
   const hasDraft =
@@ -467,6 +455,8 @@ function renderComposer() {
   $("send").disabled = disabled || !hasDraft || sending.has(conversationKey);
   $("send").hidden = !!c?.busy && !hasDraft;
   $("stop").hidden = !c?.busy;
+  $("stop").title = c?.running > 1 || c?.queued ? "停止本对话全部任务" : "停止任务";
+  $("stop").setAttribute("aria-label", $("stop").title);
   $("attachments").innerHTML = (imageDrafts.get(conversationKey) || [])
     .map(
       (a, i) =>
@@ -475,8 +465,13 @@ function renderComposer() {
     .join("");
 }
 function renderApprovals() {
-  const approvals = state.conversation?.approvals || [],
-    sig = JSON.stringify(approvals);
+  const approvals = state.conversation?.approvals || [];
+  const origins = new Map();
+  for (const {request} of approvals) {
+    const message = state.conversation.messages?.find(m => m.id === request.message_id);
+    if (message) origins.set(request.message_id, messageExcerpt(message));
+  }
+  const sig = JSON.stringify([approvals, [...origins]]);
   computerUI.syncTakeover(approvals);
   if (sig === approvalSignature) return;
   approvalSignature = sig;
@@ -485,8 +480,10 @@ function renderApprovals() {
   const answers = new Map([...$("approvals").querySelectorAll("[data-answer]")].map((input) =>
     [key(input.closest("[data-bot]").dataset.bot, input.dataset.answer), input.value]));
   $("approvals").innerHTML = approvals.map(({ bot_id, request: r }) => {
+    const source = origins.get(r.message_id);
+    const task = source ? `<p class="form-help">任务 · ${esc(source)}</p>` : "";
     if (r.kind === "takeover") return `<section class="approval" data-approval="${esc(r.id)}" data-bot="${esc(bot_id)}">
-      <h4>${esc(botByID(bot_id)?.name || "伙伴")} · 等待你接管浏览器</h4><p>${esc(r.question)}</p>
+      <h4>${esc(botByID(bot_id)?.name || "伙伴")} · 等待你接管浏览器</h4>${task}<p>${esc(r.question)}</p>
       <p class="form-help">在工作区内完成操作。密码和验证码请直接输入网页。</p>
       <div class="approval-actions"><button class="secondary" data-decision="deny">拒绝</button>
       <button class="primary" data-open-takeover>打开并接管指定标签页</button></div></section>`;
@@ -495,7 +492,7 @@ function renderApprovals() {
     const options = (r.options || []).map((option) =>
       `<button type="button" data-answer-choice="${esc(option)}" aria-pressed="${answer === option}">${esc(option)}</button>`).join("");
     return `<section class="approval" data-approval="${esc(r.id)}" data-bot="${esc(bot_id)}">
-      <h4>${esc(botByID(bot_id)?.name || "伙伴")} · ${question ? "需要你的回答" : "请求使用 " + esc(r.tool || "工具")}</h4>
+      <h4>${esc(botByID(bot_id)?.name || "伙伴")} · ${question ? "需要你的回答" : "请求使用 " + esc(r.tool || "工具")}</h4>${task}
       ${r.question ? `<p>${esc(r.question)}</p>` : ""}${!question && r.input ? `<pre>${esc(JSON.stringify(r.input, null, 2))}</pre>` : ""}
       ${question ? `${options ? `<div class="answer-choices" role="group" aria-label="建议回答">${options}</div>` : ""}<input aria-label="你的回答" data-answer="${esc(r.id)}" placeholder="输入回答" value="${esc(answer)}">` : ""}
       <div class="approval-actions"><button class="secondary" data-decision="deny">拒绝</button><button class="primary" data-decision="${question ? "answer" : "allow"}">${question ? "提交回答" : "允许本次"}</button></div></section>`;
@@ -545,9 +542,6 @@ function renderInspector() {
     actions.push(`<button class="detail-action" data-edit>${icon("settings")}编辑${r ? "空间" : "伙伴"}</button>`,
       `<button class="detail-action" data-memories>${icon("memory")}对话记忆</button>`);
     if (!r) actions.push(`<button class="detail-action" data-folder>${icon("folder")}打开工作目录</button>`);
-  }
-  if (!r && b && (!client || state.can_create)) {
-    actions.push(`<button class="detail-action" data-new-thread>${icon("compose")}新建对话</button>`);
   }
   const html = `<div class="section-label"><span>${r ? "空间详情" : "关于这位伙伴"}</span><button class="close-button" data-hide-details aria-label="关闭详情" title="关闭详情">${icon("close")}</button></div>
     ${r ? `<span class="avatar large">${icon("hash")}</span>` : avatar(b, true)}
@@ -673,16 +667,6 @@ function openBot(b, { engine, config } = {}) {
     .catch(() => (status.textContent = "无法读取电脑配置"));
   form.querySelector("[data-bot-computer]").onclick = run(() =>
     computerUI.configure(b.id),
-  );
-}
-function openThread() {
-  const b = currentBot();
-  if (!b) return;
-  openDialog(
-    "新建对话",
-    `<form><p class="form-help">与 ${esc(b.name)} 开始独立的上下文，原有对话会保留。</p>${field("对话名称", "title", "", { required: true, max: 120, placeholder: "这次想聊些什么？" })}${dialogActions("新建对话")}</form>`,
-    (data) =>
-      mutate({ kind: "create-thread", bot_id: b.id, text: data.get("title") }),
   );
 }
 function openRoom(r) {
@@ -889,15 +873,8 @@ function openMenu() {
         [
           "对话",
           [
-            ["new", "新建对话", "compose"],
             ["memory", "对话记忆", "memory"],
-            ...(c.closed
-              ? []
-              : [
-                  ["compact", "压缩当前上下文", "archive"],
-                  ["close", "关闭当前对话", "close"],
-                ]),
-            ["closed", showClosed ? "收起已关闭对话" : "显示已关闭对话", "chevron"],
+            ["compact", "压缩当前上下文", "archive"],
           ],
         ],
         [
@@ -944,10 +921,6 @@ function openMenu() {
       r ? openRoom(r) : openBot(b);
       return;
     }
-    if (key === "new") {
-      openThread();
-      return;
-    }
     if (key === "primary") {
       await mutate({ kind: "set-primary", id: b.id });
       notify(`${b.name} 已设为主 Bot`);
@@ -966,17 +939,12 @@ function openMenu() {
       return;
     }
     if (key === "cursor") {
-      await bridge("Copy", currentMeta()?.cursor || b.cursor || "");
+      await bridge("Copy", b.cursor || "");
       notify("会话 ID 已复制");
       return;
     }
     if (key === "clone") {
       await mutate({ kind: "clone-bot", id: b.id });
-      return;
-    }
-    if (key === "closed") {
-      showClosed = !showClosed;
-      renderNavigation();
       return;
     }
     if (["pin", "hidden", "unread"].includes(key)) {
@@ -992,14 +960,6 @@ function openMenu() {
         "压缩当前上下文？",
         "会话将使用摘要和最近消息继续，完整记录仍保留。",
         () => mutate({ kind: "compact", id: c.id }),
-      );
-      return;
-    }
-    if (key === "close") {
-      confirmAction(
-        "关闭这段对话？",
-        "保留消息记录，关闭后不能继续发送消息。",
-        () => mutate({ kind: "close-thread", id: c.id }),
       );
       return;
     }
@@ -1093,7 +1053,7 @@ async function send(steer = false) {
       text,
       reply_to: reply?.id,
       attachments,
-      mode: currentTurnAcceptsSteering() && (steer || $("send-mode").value === "steer") ? "steer" : "queue",
+      mode: currentTurnAcceptsSteering() && (steer || $("send-mode").value === "steer") ? "steer" : "",
     });
     // Preserve edits made while the service admitted this message.
     if ((drafts.get(key) || "") === text) {
@@ -1191,7 +1151,7 @@ const voiceUI = createVoiceUI({
   getConversation: () => state.conversation,
   sendText: async (text, captured) => {
     if (!captured || captured.closed) throw new Error("请选择可发送消息的对话");
-    await mutate({ kind: "send", ...scope(captured), text, mode: "queue" });
+    await mutate({ kind: "send", ...scope(captured), text });
   },
   setDraft: (text) => {
     if (!state.conversation || state.conversation.closed) return;
@@ -1309,7 +1269,6 @@ $("inspector").onclick = run(async (e) => {
   if (e.target.closest("[data-memories]")) await openMemories();
   if (e.target.closest("[data-folder]"))
     await bridge("OpenWorkDir", currentBot().id);
-  if (e.target.closest("[data-new-thread]")) openThread();
 });
 $("messages").onclick = run(async (e) => {
   const file = e.target.closest("[data-save-file]");
@@ -1348,6 +1307,11 @@ $("messages").onclick = run(async (e) => {
     await bridge("OpenLink", link.getAttribute("href"));
     return;
   }
+  const stop = e.target.closest("[data-stop-run]");
+  if (stop) {
+    await mutate({kind: "stop", ...scope(state.conversation), run_id: stop.dataset.stopRun});
+    return;
+  }
   const copy = e.target.closest("[data-copy-message]"),
     code = e.target.closest("[data-copy-code]");
   if (copy) {
@@ -1363,6 +1327,20 @@ $("messages").onclick = run(async (e) => {
       code.closest(".code-block").querySelector(":scope > pre > code, :scope > .html-source > pre > code").textContent,
     );
     notify("代码已复制");
+  }
+});
+$("older-messages").onclick = run(async () => {
+  const button = $("older-messages"), key = conversationKey;
+  const first = $("messages").firstElementChild;
+  const top = first?.getBoundingClientRect().top;
+  button.disabled = true;
+  try {
+    await mutate({kind: "older-messages"});
+    if (key === conversationKey && first?.isConnected) {
+      messageScroll.scrollTop += first.getBoundingClientRect().top - top;
+    }
+  } finally {
+    button.disabled = false;
   }
 });
 $("cancel-reply").onclick = () => {
@@ -1464,7 +1442,7 @@ document.addEventListener("keydown", (e) => {
   ) {
     e.preventDefault();
     if (e.shiftKey) openRoom();
-    else openThread();
+    else openBot();
   }
 });
 // Load recovery state after registering the invalidation listener. Refreshes

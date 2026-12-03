@@ -115,7 +115,7 @@ func TestThreadContextMemoryCompactionIsolation(t *testing.T) {
 		t.Fatal("named thread leaked into main")
 	}
 	all, err := h.FullSnapshot()
-	if err != nil || len(all) != 3 {
+	if err != nil || len(all) != 1 || all[0].ThreadID != b.ID {
 		t.Fatalf("snapshot %+v %v", all, err)
 	}
 	if err = h.CloseThread(a.ID); err != nil {
@@ -469,13 +469,13 @@ func TestAsyncFailureWakesOnce(t *testing.T) {
 func TestCloseAwaitsCanceledDelegation(t *testing.T) {
 	for _, action := range []string{"close-thread", "delete-bot", "delete-room"} {
 		t.Run(action, func(t *testing.T) {
-			started := make(chan struct{}, 1)
-			canceled := make(chan struct{})
+			started := make(chan struct{}, 4)
+			canceled := make(chan struct{}, 4)
 			release := make(chan struct{})
 			r := newRig(t, &asker{}, &testDriver{run: func(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
 				started <- struct{}{}
 				<-ctx.Done()
-				close(canceled)
+				canceled <- struct{}{}
 				<-release
 				return ctx.Err()
 			}})
@@ -537,8 +537,10 @@ func TestRoomMemberRemovalCancelsQueuedAndRunningWork(t *testing.T) {
 	h.Store.SaveBot(b)
 	room := store.Room{ID: "room", Name: "Team", Members: []string{a.ID, b.ID}, LeadID: a.ID, ReplyMode: "lead"}
 	h.SaveRoom(room)
-	h.Send(b, "private block")
-	receive(t, starts)
+	for range maxActivePerBot {
+		h.Send(b, "private block")
+		receive(t, starts)
+	}
 	h.SendRoom(room.ID, "@Bo queued", nil)
 	h.mu.Lock()
 	queued := len(h.queues[b.ID])

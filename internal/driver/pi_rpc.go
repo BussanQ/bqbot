@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"bqbot/internal/mcp"
 	"bufio"
 	"context"
 	_ "embed"
@@ -53,14 +54,6 @@ func (d *Pi) runRPC(ctx context.Context, in TurnInput, emit func(Event)) error {
 			return err
 		}
 	}
-	unlock, err := lockPiWorkspace(ctx, in.Dir)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	if err := writeMCPConfig(in.Dir, in.MCP); err != nil {
 		return err
 	}
@@ -82,6 +75,9 @@ func (d *Pi) runRPC(ctx context.Context, in TurnInput, emit func(Event)) error {
 	defer cancel()
 	cmd := exec.CommandContext(procCtx, bin, append(d.Args(in), "--extension", extPath)...)
 	cmd.Dir = in.Dir
+	if in.MCP != nil {
+		cmd.Env = append(cmd.Environ(), mcp.PiGrantEnv+"="+in.MCP.Args[1])
+	}
 	stderr := &tail{max: 4096}
 	cmd.Stderr = stderr
 	cmd.WaitDelay = time.Second

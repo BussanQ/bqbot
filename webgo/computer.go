@@ -99,22 +99,12 @@ func (d *Desktop) Computer(r ComputerAction) (json.RawMessage, error) {
 	case "capture-to-chat":
 		// Capture again in Go; the page cannot smuggle a different image into this operation.
 		var out computer.Result
-		threads, err := api.Threads(r.BotID)
-		if err != nil {
-			return nil, err
-		}
-		found := false
-		for _, t := range threads {
-			if t.ID == r.ThreadID && t.BotID == r.BotID && !t.Closed && t.AskerID == "" && t.RoomID == "" {
-				found = true
-			}
-		}
-		if !found {
+		if r.ThreadID != r.BotID {
 			return nil, errors.New("select an open private conversation for this computer")
 		}
 		out, e = api.ComputerAction(r.BotID, service.ComputerRequest{Action: computer.Action{Kind: "screenshot"}})
 		if e == nil && out.Image != nil {
-			v, e = api.SendThread(r.ThreadID, "查看这张电脑截图。", []driver.Attachment{*out.Image}, "queue")
+			v, e = api.SendThread(r.ThreadID, "查看这张电脑截图。", []driver.Attachment{*out.Image}, "")
 		}
 	default:
 		return nil, errors.New("unknown computer action")

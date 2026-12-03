@@ -35,7 +35,7 @@ func autoAllowed(mode string, req driver.ApprovalRequest) bool {
 }
 func (h *Harness) approval(ctx context.Context, t *turn, req driver.ApprovalRequest) (driver.ApprovalDecision, error) {
 	h.mu.Lock()
-	if t.ctx.Err() != nil || ctx.Err() != nil || h.running[t.bot.ID] != t {
+	if t.ctx.Err() != nil || ctx.Err() != nil || h.running[t.reply.ID] != t {
 		h.mu.Unlock()
 		return driver.ApprovalDecision{}, context.Canceled
 	}
@@ -67,6 +67,15 @@ func (h *Harness) approval(ctx context.Context, t *turn, req driver.ApprovalRequ
 		return driver.ApprovalDecision{}, errors.New("duplicate approval id")
 	}
 	t.approvalIDs[req.ID] = true
+	// Provider IDs belong to their native process. Expose a fresh handle so a
+	// delayed answer cannot approve another concurrent or subsequent task.
+	if req.Kind != "takeover" {
+		req.ID = store.NewID()
+	}
+	req.BotID, req.MessageID = t.bot.ID, t.reply.RequestID
+	if t.originMessage != "" {
+		req.MessageID = t.originMessage
+	}
 	req.Input = append([]byte(nil), req.Input...)
 	req.Options = append([]string(nil), req.Options...)
 	t.output = true // never replay a turn after it requested permission
@@ -106,11 +115,20 @@ func (h *Harness) approval(ctx context.Context, t *turn, req driver.ApprovalRequ
 	return driver.ApprovalDecision{}, context.Canceled
 }
 
+func (h *Harness) approvalTurnLocked(bot, id string) *turn {
+	for _, active := range h.running {
+		if active.bot.ID == bot && active.pending[id] != nil {
+			return active
+		}
+	}
+	return nil
+}
+
 // Approve resolves a currently pending, single-use request for this bot.
 func (h *Harness) Approve(botID, id string, decision driver.ApprovalDecision) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	t := h.running[botID]
+	t := h.approvalTurnLocked(botID, id)
 	if t == nil || t.ctx.Err() != nil {
 		return errors.New("turn is no longer active")
 	}

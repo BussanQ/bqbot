@@ -93,7 +93,7 @@ func TestPersonalAndGroupMemoryThroughTurnGrant(t *testing.T) {
 	}
 	privateScope := store.BotMemoryPrefix + ada.ID
 	peer := send(bo.ID, "private teammate message")
-	if _, err := r.h.SubmitThread(bo.ID, ChatInput{Text: "queued private message"}); err != nil {
+	if _, err := r.h.SubmitThread(bo.ID, ChatInput{Text: "queued private message", Mode: "queue"}); err != nil {
 		t.Fatal(err)
 	}
 	private := send(named.ID, "remember my format")

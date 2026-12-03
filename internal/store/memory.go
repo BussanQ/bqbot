@@ -226,8 +226,7 @@ type SearchResult struct {
 	Message  Message `json:"message"`
 }
 
-// Search performs a case-insensitive literal search; it includes closed threads
-// and room transcripts, and limits the response to the newest 100 matches.
+// Search locates messages in the visible private chats and shared rooms.
 func (s *Store) Search(query string) ([]SearchResult, error) {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" || len(query) > 512 {
@@ -246,7 +245,7 @@ func (s *Store) Search(query string) ([]SearchResult, error) {
 		}
 	}
 	for _, t := range ts {
-		if t.RoomID != "" {
+		if t.ID != t.BotID {
 			continue
 		}
 		rows, err := s.ThreadTranscript(t.ID)

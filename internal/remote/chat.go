@@ -41,9 +41,8 @@ type chatBackend interface {
 	SavePartnerConfig(string, string, PartnerProfile) error
 	Rooms() ([]store.Room, error)
 	SaveRoom(store.Room) error
-	Threads(string) ([]store.Thread, error)
-	CreateThread(string, string) (store.Thread, error)
 	SubmitChat(string, string, harness.ChatInput) (store.Message, error)
+	StopRun(scope, id, runID string) error
 	StopRoom(string) error
 	StopThread(string) error
 	ConversationSnapshot(string, bool) (harness.Update, error)
@@ -69,15 +68,6 @@ func directory(b chatBackend) (chatDirectory, error) {
 	}
 	for _, bot := range bots {
 		d.Bots = append(d.Bots, store.Bot{ID: bot.ID, Name: bot.Name, Avatar: bot.Avatar, Engine: bot.Engine, Model: bot.Model, Primary: bot.Primary})
-		list, err := b.Threads(bot.ID)
-		if err != nil {
-			return d, err
-		}
-		for _, t := range list {
-			if t.RoomID == "" && t.AskerID == "" {
-				d.Threads[bot.ID] = append(d.Threads[bot.ID], store.Thread{ID: t.ID, BotID: bot.ID, Title: t.Title, Closed: t.Closed})
-			}
-		}
 	}
 	d.Members = map[string]string{}
 	rooms, err := b.Rooms()
@@ -106,16 +96,13 @@ func hasConversation(b chatBackend, scope, id, bot string) (bool, error) {
 		if err != nil || !allowed {
 			return false, err
 		}
-		if id == bot {
-			return true, nil
-		}
-		threads, err := b.Threads(bot)
-		return slices.ContainsFunc(threads, func(t store.Thread) bool { return t.ID == id && t.BotID == bot && t.AskerID == "" && t.RoomID == "" }), err
+		return id == bot, nil
 	}
 	return false, nil
 }
 
 type chatView struct {
+	OlderBefore     string          `json:"older_before,omitempty"`
 	Pending         []store.Message `json:"pending"`
 	WaitingApproval bool            `json:"waiting_approval,omitempty"`
 	ID              string          `json:"id"`
@@ -123,10 +110,12 @@ type chatView struct {
 	RoomID          string          `json:"room_id,omitempty"`
 	Messages        []store.Message `json:"messages"`
 	Busy            bool            `json:"busy"`
+	Running         int             `json:"running"`
+	ActiveReplies   []string        `json:"active_replies,omitempty"`
 	Queued          int             `json:"queued"`
 }
 
-func conversation(b chatBackend, scope, id, bot string) (chatView, error) {
+func conversation(b chatBackend, scope, id, bot, before string) (chatView, error) {
 	c := chatView{ID: id, BotID: bot}
 	if scope == "room" {
 		c.RoomID = id
@@ -139,16 +128,27 @@ func conversation(b chatBackend, scope, id, bot string) (chatView, error) {
 	}
 	c.Busy = u.Busy
 	c.WaitingApproval = len(u.Approvals) > 0
-	c.Queued = u.Queued
+	c.Queued, c.Running = u.Queued, u.Running
+	for _, reply := range u.LiveReplies {
+		c.ActiveReplies = append(c.ActiveReplies, reply.ID)
+	}
 	msgs := u.Messages
+	if before != "" {
+		end := slices.IndexFunc(msgs, func(m store.Message) bool { return m.ID == before })
+		if end < 0 {
+			return c, fmt.Errorf("找不到历史消息位置，请刷新对话")
+		}
+		msgs = msgs[:end]
+	}
 	if len(msgs) > 200 {
 		msgs = msgs[len(msgs)-200:]
+		c.OlderBefore = msgs[0].ID
 	}
 	// Only the public chat fields pass through the device gateway.
 	public := func(messages []store.Message) []store.Message {
 		out := make([]store.Message, 0, len(messages))
 		for _, m := range messages {
-			out = append(out, store.Message{ID: m.ID, BotID: m.BotID, At: m.At, Role: m.Role, Text: m.Text, From: m.From, ReplyTo: m.ReplyTo, Attachments: m.Attachments})
+			out = append(out, store.Message{ID: m.ID, BotID: m.BotID, At: m.At, Role: m.Role, Text: m.Text, From: m.From, ReplyTo: m.ReplyTo, RequestID: m.RequestID, Attachments: m.Attachments})
 		}
 		return out
 	}
@@ -203,26 +203,6 @@ func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request) {
 		room := store.Room{ID: store.NewID(), Name: in.Name, Members: in.Members, LeadID: in.LeadID, ReplyMode: in.ReplyMode, Instructions: in.Instructions}
 		err = b.SaveRoom(room)
 		result = map[string]string{"id": room.ID}
-	case r.Method == "POST" && r.URL.Path == "/api/threads":
-		var in struct {
-			Bot   string `json:"bot"`
-			Title string `json:"title"`
-		}
-		if !decode(w, r, &in) {
-			return
-		}
-		allowed, e := hasBot(b, in.Bot)
-		if e != nil {
-			reject(w, 502)
-			return
-		}
-		if !allowed {
-			reject(w, 403)
-			return
-		}
-		var t store.Thread
-		t, err = b.CreateThread(in.Bot, in.Title)
-		result = map[string]string{"id": t.ID}
 	case (r.Method == "GET" && r.URL.Path == "/api/conversation") || (r.Method == "POST" && (r.URL.Path == "/api/messages" || r.URL.Path == "/api/stop")):
 		q := r.URL.Query()
 		scope, id, bot := q.Get("scope"), q.Get("id"), q.Get("bot")
@@ -237,7 +217,7 @@ func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.URL.Path {
 		case "/api/conversation":
-			result, err = conversation(b, scope, id, bot)
+			result, err = conversation(b, scope, id, bot, q.Get("before"))
 			if err == nil {
 				payload, e := json.Marshal(result)
 				if e != nil {
@@ -255,7 +235,15 @@ func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case "/api/stop":
-			if scope == "room" {
+			var in struct {
+				RunID string `json:"run_id"`
+			}
+			if !decodeLimit(w, r, &in, 4096) {
+				return
+			}
+			if in.RunID != "" {
+				err = b.StopRun(scope, id, in.RunID)
+			} else if scope == "room" {
 				err = b.StopRoom(id)
 			} else {
 				err = b.StopThread(id)

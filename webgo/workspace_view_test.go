@@ -112,12 +112,10 @@ func TestPhase3BotManagement(t *testing.T) {
 func TestPhase3ThreadSendMemorySearchAndCompact(t *testing.T) {
 	a, posts, ada, _ := phase3Bots(t)
 	tt := ui.NewTester(a.view, 1100, 850)
-	clickUI(t, tt, "New thread")
-	typeUI(t, tt, "Thread title", "Research")
-	clickUI(t, tt, "Create thread")
+	clickUI(t, tt, "Ada")
 	id := a.conversationID()
-	if id == ada.ID {
-		t.Fatal("still in main conversation")
+	if id != ada.ID || tt.HasText("New thread") {
+		t.Fatal("expected only the partner chat")
 	}
 	typeUI(t, tt, "Message", "unique research phrase")
 	clickUI(t, tt, "Send")
@@ -126,8 +124,8 @@ func TestPhase3ThreadSendMemorySearchAndCompact(t *testing.T) {
 		t.Fatalf("texts %q", tt.Texts())
 	}
 	main, err := a.api.Transcript(ada.ID)
-	if err != nil || len(main) != 0 {
-		t.Fatalf("main leaked: %+v %v", main, err)
+	if err != nil || len(main) != 2 {
+		t.Fatalf("main transcript: %+v %v", main, err)
 	}
 	clickUI(t, tt, "Memory")
 	typeUI(t, tt, "Memory text", "Prefer concise research notes.")
@@ -177,14 +175,8 @@ func TestPhase3ThreadSendMemorySearchAndCompact(t *testing.T) {
 		t.Fatal("search not cleared")
 	}
 	clickUI(t, tt, "Close")
-	clickUI(t, tt, "Close thread")
-	if a.conversationID() != ada.ID {
-		t.Fatal("did not return to main")
-	}
-	navigationUI(t, tt, "Show closed threads")
-	clickUI(t, tt, "Thread: Research")
-	if !tt.HasText("This thread is closed. Create a new thread to continue.") {
-		t.Fatal(tt.Texts())
+	if a.conversationID() != ada.ID || tt.HasText("Close thread") {
+		t.Fatal("search left the partner chat")
 	}
 }
 
@@ -260,30 +252,17 @@ func TestPhase3HandoffAndEventIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.refreshThreads(bo.ID)
-	var handoff store.Thread
-	for _, th := range a.botThreads[bo.ID] {
-		if th.AskerID == ada.ID {
-			handoff = th
-		}
-	}
-	if handoff.ID == "" {
-		t.Fatal("missing migrated handoff")
-	}
-	tt := ui.NewTester(a.view, 1100, 850)
-	clickUI(t, tt, "Thread: "+a.threadTitleFor(handoff))
-	if !tt.HasText("Legacy handoff") {
-		t.Fatal(tt.Texts())
-	}
-	named, err := a.api.CreateThread(bo.ID, "Separate")
+	handoff, err := testStore(a).HandoffThread(bo.ID, ada.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.refreshThreads(bo.ID)
-	a.fold(harness.Update{BotID: bo.ID, ThreadID: named.ID, Sequence: 10, Busy: true, Reply: &store.Message{ID: "named-live", Role: "assistant", Text: "Named reply"}})
-	a.fold(harness.Update{BotID: bo.ID, ThreadID: handoff.ID, Sequence: 11, Busy: true, Reply: &store.Message{ID: "handoff-live", Role: "assistant", Text: "Handoff reply"}})
-	a.fold(harness.Update{BotID: bo.ID, ThreadID: named.ID, Sequence: 9, Done: true})
-	if !a.thread(named.ID).busy || a.thread(named.ID).live.Text != "Named reply" || a.thread(handoff.ID).live.Text != "Handoff reply" || a.thread(bo.ID).live != nil {
-		t.Fatal("cross-thread or stale event corrupted state")
+	tt := ui.NewTester(a.view, 1100, 850)
+	if _, listed := a.threadMeta(handoff.ID); listed || tt.HasText("Legacy handoff") {
+		t.Fatal("internal handoff exposed")
+	}
+	a.fold(harness.Update{BotID: bo.ID, ThreadID: handoff.ID, Sequence: 11, Busy: true, Reply: &store.Message{ID: "handoff-live", Role: "assistant", Text: "internal"}})
+	if a.threads[handoff.ID] != nil || a.thread(bo.ID).live != nil {
+		t.Fatal("internal task affected the private chat")
 	}
 	room := store.Room{ID: store.NewID(), Name: "Events", Members: []string{ada.ID, bo.ID}, LeadID: ada.ID, ReplyMode: "lead"}
 	if err := a.api.SaveRoom(room); err != nil {
@@ -382,10 +361,6 @@ func TestPhase3Frames(t *testing.T) {
 		a, _, ada, bo := phase3Bots(t)
 		ada.Pinned = true
 		a.persistBot(ada)
-		named := store.Thread{ID: store.NewID(), BotID: ada.ID, Title: "Release research"}
-		if err := testStore(a).SaveThread(named); err != nil {
-			t.Fatal(err)
-		}
 		room := store.Room{ID: store.NewID(), Name: "Product studio", Members: []string{ada.ID, bo.ID}, LeadID: ada.ID, ReplyMode: "auto", Instructions: "Turn research into a clear release plan."}
 		if err := testStore(a).SaveRoom(room); err != nil {
 			t.Fatal(err)
@@ -393,28 +368,28 @@ func TestPhase3Frames(t *testing.T) {
 		now := time.Now()
 		for _, m := range []store.Message{
 			{ID: "room-user", Role: "user", Text: "What should we ship first?", At: now},
-			{ID: "room-a", Role: "assistant", BotID: ada.ID, Text: "Start with **reliable conversations**.\n\n- Keep project threads separate\n- Share decisions in this channel\n- Save useful context as memory", At: now},
+			{ID: "room-a", Role: "assistant", BotID: ada.ID, Text: "Start with **reliable conversations**.\n\n- Handle requests in parallel\n- Share decisions in this channel\n- Save useful context as memory", At: now},
 			{ID: "room-b", Role: "assistant", BotID: bo.ID, Text: "I’ll review the release checklist and report back here.", At: now},
 		} {
 			if err := testStore(a).AppendRoom(room.ID, m); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := testStore(a).AppendThread(named.ID, store.Message{ID: "research", Role: "assistant", BotID: ada.ID, Text: "The release checklist is ready for review.", At: now}); err != nil {
+		if err := testStore(a).AppendThread(ada.ID, store.Message{ID: "research", Role: "assistant", BotID: ada.ID, Text: "The release checklist is ready for review.", At: now}); err != nil {
 			t.Fatal(err)
 		}
 		a.rooms = []store.Room{room}
-		a.botThreads = map[string][]store.Thread{ada.ID: {{ID: ada.ID, BotID: ada.ID}, named}, bo.ID: {{ID: bo.ID, BotID: bo.ID}}}
+		a.refreshNavigation()
 		roomMessages, err := testStore(a).RoomTranscript(room.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		threadMessages, err := testStore(a).ThreadTranscript(named.ID)
+		threadMessages, err := testStore(a).ThreadTranscript(ada.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		a.threads[roomKey(room.ID)] = &thread{id: roomKey(room.ID), roomID: room.ID, loaded: true, msgs: roomMessages, list: ui.ListState{FollowEnd: true}}
-		a.threads[named.ID] = &thread{id: named.ID, botID: ada.ID, loaded: true, msgs: threadMessages, list: ui.ListState{FollowEnd: true}}
+		a.threads[ada.ID] = &thread{id: ada.ID, botID: ada.ID, loaded: true, msgs: threadMessages, list: ui.ListState{FollowEnd: true}}
 		a.selectRoom(room.ID)
 		tt := ui.NewTester(a.view, 1120, 820)
 		tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78})
@@ -427,7 +402,7 @@ func TestPhase3Frames(t *testing.T) {
 			a.roomFormOpen, a.memoriesOpen, a.searchOpen, a.decisionOpen = false, false, false, false
 			switch screen {
 			case "thread":
-				a.selectThread(named)
+				a.selectBot(ada.ID)
 			case "channel-settings":
 				a.openRoomForm(room)
 			case "memory":

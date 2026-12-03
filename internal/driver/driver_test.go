@@ -309,19 +309,19 @@ func TestPiMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := cfg.MCPServers["bqbot"]
-	if len(cfg.MCPServers) != 1 || cfg.Codemode || s.Exposure != "direct" || s.Command != testMCP.Command || !slices.Equal(s.Args, testMCP.Args) {
+	if len(cfg.MCPServers) != 1 || cfg.Codemode || s.Exposure != "direct" || s.Command != testMCP.Command || !slices.Equal(s.Args, []string{"mcp", "--pi-turn"}) {
 		t.Errorf("config %+v", cfg)
 	}
 	if fi, _ := os.Stat(cfgPath); fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode %v", fi.Mode())
 	}
 
-	// A turn without the server removes the config and turns MCP off.
+	// A turn without MCP must leave the shared launcher intact.
 	if err := writeMCPConfig(dir, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Errorf("config left: %v", err)
+	if _, err := os.Stat(cfgPath); err != nil {
+		t.Errorf("shared launcher was removed: %v", err)
 	}
 	if args := (&Pi{}).Args(TurnInput{}); !slices.Contains(args, "--no-mcp") || slices.Contains(args, "--approve") {
 		t.Errorf("args %q", args)

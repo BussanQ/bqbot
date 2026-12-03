@@ -12,12 +12,15 @@ func (c *Client) Threads(botID string) (v []store.Thread, err error) {
 	err = c.do("GET", botPath(botID)+"/threads", nil, &v)
 	return
 }
-func (c *Client) CreateThread(botID, title string) (v store.Thread, err error) {
-	err = c.do("POST", botPath(botID)+"/threads", map[string]string{"title": title}, &v)
-	return
-}
 func (c *Client) CloseThread(id string) error {
 	return c.do("POST", threadPath(id)+"/close", struct{}{}, nil)
+}
+func (c *Client) StopRun(scope, id, runID string) error {
+	path := threadPath(id)
+	if scope == "room" {
+		path = roomPath(id)
+	}
+	return c.do("POST", path+"/stop", map[string]string{"run_id": runID}, nil)
 }
 func (c *Client) StopThread(id string) error {
 	return c.do("POST", threadPath(id)+"/stop", struct{}{}, nil)

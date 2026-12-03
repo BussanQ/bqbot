@@ -276,7 +276,7 @@ func (s *Server) runOnce(parent context.Context, req RunRequest) (RunResult, err
 	updates, unsubscribe := s.h.Subscribe()
 	defer unsubscribe()
 	defer s.h.StopThread(thread.ID)
-	user, err := s.h.SendThread(thread.ID, req.Text, nil, "queue")
+	user, err := s.h.SendThread(thread.ID, req.Text, nil, "")
 	if err != nil {
 		return out, err
 	}

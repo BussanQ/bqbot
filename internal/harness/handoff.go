@@ -83,8 +83,8 @@ func (h *Harness) Close() error {
 	for id := range h.queues {
 		h.stopLocked(id)
 	}
-	for id, t := range h.running {
-		h.stopLocked(id)
+	for _, t := range h.running {
+		h.stopLocked(t.bot.ID)
 		waits = append(waits, t.done)
 	}
 	h.mu.Unlock()
@@ -238,11 +238,11 @@ func (h *Harness) ask(ctx context.Context, from *turn, name, question string) (s
 		return "", errors.New("you cannot ask yourself")
 	}
 	h.mu.Lock()
-	if ctx.Err() != nil || from.ctx.Err() != nil || h.running[from.bot.ID] != from {
+	if ctx.Err() != nil || from.ctx.Err() != nil || h.running[from.reply.ID] != from {
 		h.mu.Unlock()
 		return "", context.Canceled
 	}
-	if h.waitCycleLocked(h.running[target.ID], from, map[*turn]bool{}) {
+	if h.botWaitsForLocked(target.ID, from, map[*turn]bool{}) {
 		h.mu.Unlock()
 		return "", errors.New("handoff would create a cyclic wait")
 	}
@@ -283,7 +283,7 @@ func (h *Harness) cancelWork(t *turn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	t.cancel()
-	if h.running[t.bot.ID] == t {
+	if h.running[t.reply.ID] == t {
 		h.cancelApprovalsLocked(t)
 	} else {
 		h.cancelQueuedLocked(t)
@@ -292,6 +292,15 @@ func (h *Harness) cancelWork(t *turn) {
 
 // A depth-one job cannot delegate, but two root turns can each wait for a
 // queued job behind the other. Reject the edge that would close that cycle.
+func (h *Harness) botWaitsForLocked(bot string, goal *turn, seen map[*turn]bool) bool {
+	for _, active := range h.running {
+		if active.bot.ID == bot && h.waitCycleLocked(active, goal, seen) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Harness) waitCycleLocked(t, goal *turn, seen map[*turn]bool) bool {
 	if t == nil || seen[t] {
 		return false
@@ -301,7 +310,7 @@ func (h *Harness) waitCycleLocked(t, goal *turn, seen map[*turn]bool) bool {
 	}
 	seen[t] = true
 	for child := range t.waiting {
-		if h.waitCycleLocked(h.running[child.bot.ID], goal, seen) {
+		if h.botWaitsForLocked(child.bot.ID, goal, seen) {
 			return true
 		}
 	}

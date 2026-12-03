@@ -3,10 +3,10 @@ import { httpsOrigin, loadPairedHost, nativeRequest, pairingCandidate, parsePair
 
 const native = !!window.Capacitor?.isNativePlatform?.();
 const $ = (id) => document.getElementById(id);
-const empty = () => ({ bots: [], rooms: [], engines: [], threads: {}, unread: {}, conversation: null });
+const empty = () => ({ bots: [], rooms: [], engines: [], unread: {}, conversation: null });
 let host = { origin: native ? "" : location.origin, trust: "system", token: "" };
 let selected = null, directory = null;
-let lastView = null;
+let lastView = null, historyPage = null;
 let authenticated = false,
   generation = 0,
   directoryAt = 0;
@@ -14,7 +14,7 @@ let authenticated = false,
 function pairScreen(message = "") {
   authenticated = false;
   selected = directory = null;
-  lastView = null;
+  lastView = historyPage = null;
   generation++;
   $("client-error").textContent = message;
   $("client-code").value = "";
@@ -37,7 +37,7 @@ function connected() {
 async function request(path, body, peer = host) {
   const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const conversation = path.startsWith("/api/conversation?");
+  const conversation = path.startsWith("/api/conversation?") && !new URLSearchParams(path.split("?")[1]).has("before");
   const previous = conversation && lastView?.path === path ? lastView : null;
   if (previous?.etag) headers["If-None-Match"] = previous.etag;
   const method = body === undefined ? "GET" : "POST";
@@ -76,9 +76,7 @@ async function request(path, body, peer = host) {
 }
 function target(scope, id) {
   if (scope === "room") return { scope, id, bot: "" };
-  const bot = directory?.bots.find(
-    (b) => b.id === id || directory.threads[b.id]?.some((t) => t.id === id),
-  );
+  const bot = directory?.bots.find((b) => b.id === id);
   if (!bot) throw Error("当前会话已不可用");
   return { scope: "thread", id, bot: bot.id };
 }
@@ -94,8 +92,7 @@ async function state() {
       const exists =
         selected.scope === "room"
           ? directory.rooms.some((r) => r.id === selected.id)
-          : directory.bots.some((b) => b.id === selected.id) ||
-            directory.threads[selected.bot]?.some((t) => t.id === selected.id);
+          : directory.bots.some((b) => b.id === selected.id);
       if (!exists) selected = null;
     }
   }
@@ -104,13 +101,18 @@ async function state() {
     else if (directory.rooms.length) selected = target("room", directory.rooms[0].id);
   }
   const choice = selected;
-  const c = choice ? await request("/api/conversation?" + new URLSearchParams(choice)) : null;
+  let c = choice ? await request("/api/conversation?" + new URLSearchParams(choice)) : null;
   if (version !== generation) return state();
   if (c) {
-    c.closed = !!directory.threads[choice.bot]?.find((t) => t.id === choice.id)?.closed;
-    c.messages ||= [];
-    c.approvals = [];
-    c.pending ||= [];
+    const tail = c.messages || [];
+    const previous = historyPage;
+    const join = previous?.choice === choice && previous.expanded && tail.length
+      ? previous.rows.findIndex(m => m.id === tail[0].id) : -1;
+    // Keep older pages locally. Each poll transfers only the live tail.
+    historyPage = join >= 0
+      ? {...previous, rows: previous.rows.slice(0, join).concat(tail)}
+      : {choice, rows: tail, before: c.older_before, expanded: false};
+    c = {...c, messages: historyPage.rows, older_before: historyPage.before, approvals: [], pending: c.pending || []};
   }
   document.documentElement.toggleAttribute("data-providers", directory.providers);
   document.documentElement.toggleAttribute("data-workspace", !!directory.workspace);
@@ -123,6 +125,15 @@ async function action(v) {
       generation++;
       document.documentElement.removeAttribute("data-nav-open");
       return;
+    case "older-messages": {
+      const page = historyPage;
+      if (!page?.before || page.choice !== selected) return;
+      const data = await request("/api/conversation?" + new URLSearchParams({...selected, before: page.before}));
+      if (page.choice === selected) {
+        historyPage = {choice: selected, rows: (data.messages || []).concat(page.rows), before: data.older_before, expanded: true};
+      }
+      return;
+    }
     case "send": {
       const to = target(v.scope, v.id);
       return request("/api/messages?" + new URLSearchParams(to), {
@@ -133,7 +144,7 @@ async function action(v) {
       });
     }
     case "stop":
-      return request("/api/stop?" + new URLSearchParams(target(v.scope, v.id)), {});
+      return request("/api/stop?" + new URLSearchParams(target(v.scope, v.id)), {run_id: v.run_id});
     case "save-room": {
       const { name, members, lead_id, reply_mode, instructions } = v.room;
       const room = await request("/api/rooms", {
@@ -151,14 +162,6 @@ async function action(v) {
       directoryAt = 0;
       generation++;
       return;
-    case "create-thread": {
-      const bot = v.bot_id || v.id || selected?.bot;
-      const thread = await request("/api/threads", { bot, title: v.text });
-      directoryAt = 0;
-      selected = { scope: "thread", id: thread.id, bot };
-      generation++;
-      return thread;
-    }
     case "providers":
       return request("/api/providers");
     case "update-provider":

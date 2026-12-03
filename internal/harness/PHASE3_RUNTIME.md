@@ -5,14 +5,7 @@ The desktop UI accesses them through the authenticated HTTP/SSE service.
 
 ## Scheduling and lifecycle
 
-Each bot runs one turn at a time, in admission order among ready turns. A channel member awaiting a peer remains available for direct messages and handoffs.
-Approvals remain addressed by bot ID. Named/private handoff conversations use
-independent store thread cursors. Channel turns replay the shared transcript
-with speaker attribution, channel instructions, room memory, and room workdir;
-they deliberately start a fresh provider context to include other speakers.
-Private-thread summaries replace the summarized history prefix. The full
-recovery context remains in TurnInput.History; existing drivers replay it only
-when Cursor is empty (including session-expiry recovery).
+Each bot admits four independent tasks across its private chat, rooms and delegations. Additional work waits for a slot. A room sequences peer reviews for the same request while other requests can run. Concurrent private turns replay the transcript and use separate native sessions. A later sequential turn rebuilds from all completed replies. Provider session expiry also triggers replay. Recent history and relevant archive excerpts are bounded. Original messages stay available through the chat history tool.
 
 MCP `ask_bot` dispatches asynchronously and returns JSON containing `status`,
 `thread_id`, `message_id`, and `target`. It never waits for the answer. The target
@@ -42,7 +35,7 @@ The client methods in `internal/service/phase3_client.go` include scoped
 - `Metadata` signals a conversation/profile/memory/settings refresh. Optional
   `Bot`, `Thread`, and `Room` contain metadata when available. Refresh after
   deletion rather than treating a metadata event as a runtime stop.
-- FullSnapshot includes idle private threads, visible handoffs, and rooms.
+- FullSnapshot includes one private chat per bot, its delegated approvals, and rooms.
   A room may have a base snapshot plus per-speaker snapshots for active work
   and approvals. Every projection contains all persisted and partial room
   replies; replace messages by ID and merge approvals using the speaker BotID.

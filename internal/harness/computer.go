@@ -7,11 +7,52 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
+	"sync"
 
 	"bqbot/internal/computer"
 	"bqbot/internal/driver"
 	"bqbot/internal/mcpgateway"
+	"bqbot/internal/store"
 )
+
+// Each physical desktop executes one input action at a time. A human takeover
+// excludes all of its turns, including turns from another bot on the same URL.
+type computerAccess struct {
+	takeover sync.RWMutex
+	action   chan struct{}
+}
+
+func (h *Harness) bindComputer(t *turn, cfg store.ComputerConfig) {
+	key := strings.TrimRight(cfg.URL, "/")
+	if cfg.Managed {
+		key = "managed:" + cfg.BotID
+	} else if key == "" {
+		key = "local-host"
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, other := range h.running {
+		if other.computerKey == key {
+			t.computerKey, t.workspaceUse = key, other.workspaceUse
+			return
+		}
+	}
+	t.computerKey, t.workspaceUse = key, &computerAccess{action: make(chan struct{}, 1)}
+}
+
+func (a *computerAccess) acquire(ctx context.Context) (func(), error) {
+	select {
+	case a.action <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if !a.takeover.TryRLock() {
+		<-a.action
+		return nil, errors.New("工作区正在等待人工接管完成")
+	}
+	return func() { a.takeover.RUnlock(); <-a.action }, nil
+}
 
 func (h *Harness) prepareComputer(t *turn, g *externalGroup) error {
 	configs, e := h.Store.Computers()
@@ -30,6 +71,7 @@ func (h *Harness) prepareComputer(t *turn, g *externalGroup) error {
 		if e := config.Validate(); e != nil {
 			return e
 		}
+		h.bindComputer(t, config)
 		tool := mcpgateway.Tool{Name: "computer", Description: "Use this bot's configured desktop. Each action requires the normal tool approval. screenshot captures the screen; click uses pixel coordinates; type inserts text; key accepts Return, Tab, Escape, BackSpace, arrows, Home, End, Page_Up, Page_Down, space; scroll accepts up/down and screenshot x/y coordinates.", InputSchema: json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["screenshot","click","type","key","scroll"]},"x":{"type":"integer","minimum":0,"maximum":32767},"y":{"type":"integer","minimum":0,"maximum":32767},"text":{"type":"string","maxLength":8192},"key":{"type":"string"},"direction":{"type":"string","enum":["up","down"]}},"required":["kind"],"additionalProperties":false}`)}
 		bindHost := h.Host.BindSession()
 		if config.Provider == "workspace" {
@@ -38,12 +80,11 @@ func (h *Harness) prepareComputer(t *turn, g *externalGroup) error {
 			h.addWorkspaceTools(t, g, config)
 		}
 		g.tools["external_computer"] = externalTool{tool: tool, invoke: func(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
-			if config.Provider == "workspace" {
-				if !t.workspaceUse.TryRLock() {
-					return nil, errors.New("工作区正在等待人工接管完成")
-				}
-				defer t.workspaceUse.RUnlock()
+			release, err := t.workspaceUse.acquire(ctx)
+			if err != nil {
+				return nil, err
 			}
+			defer release()
 			// Configuration is read after approval. Disabling or changing the desktop
 			// while a tool is awaiting permission cannot grant access to a different one.
 			current, e := h.Store.Computer(t.bot.ID)

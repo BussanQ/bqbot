@@ -27,6 +27,7 @@ type thread struct {
 	msgs              []store.Message
 	pendingMessages   []store.Message
 	live              *store.Message // the reply streaming in
+	running           int
 	busy              bool
 	// answering is the bot whose question the busy bot answers, in its own
 	// session with that bot.
@@ -39,14 +40,6 @@ type thread struct {
 	draft       string
 	list        ui.ListState
 	unread      int // replies that came while another bot was shown
-}
-
-// session is a handoff session to look at: one bot's questions to another
-// and its answers.
-type session struct {
-	label  string
-	answer string // the answering bot's name
-	msgs   []store.Message
 }
 
 // app is the window's state. The view and every method run on the main
@@ -98,10 +91,6 @@ type app struct {
 
 	editing bool   // the form edits editID rather than creating a bot
 	editID  string // the bot being edited
-
-	viewingSessions bool
-	sessions        []session
-	sessionPick     string
 
 	toolsOpen map[string]*bool // by message ID, whether its tool lines show
 }
@@ -180,14 +169,7 @@ func (a *app) thread(id string) *thread {
 	}
 	if !t.loaded {
 		t.loaded = true
-		var msgs []store.Message
-		var err error
-		if meta, ok := a.threadMeta(id); ok && meta.ID != meta.BotID {
-			t.botID = meta.BotID
-			msgs, err = a.api.ThreadTranscript(id)
-		} else {
-			msgs, err = a.api.Transcript(id)
-		}
+		msgs, err := a.api.Transcript(id)
 		if err != nil {
 			a.status = err.Error()
 		}
@@ -208,6 +190,29 @@ func (a *app) bot(id string) (store.Bot, bool) {
 
 // fold applies a harness update.
 func (a *app) fold(u harness.Update) {
+	if u.RoomID == "" && u.ThreadID != "" && u.ThreadID != u.BotID {
+		if u.ApprovalChat != "" {
+			if _, ok := a.bot(u.ApprovalChat); ok {
+				t := a.thread(u.ApprovalChat)
+				if u.Sequence != 0 && u.Sequence <= t.sequence {
+					return
+				}
+				if u.Sequence != 0 {
+					t.sequence = u.Sequence
+				}
+				if u.Approval != nil {
+					if t.approvals == nil {
+						t.approvals = map[string]*approvalCard{}
+					}
+					t.approvals[approvalKey(u.BotID, u.Approval.ID)] = &approvalCard{request: *u.Approval, botID: u.BotID}
+				}
+				if u.ResolvedApproval != "" {
+					delete(t.approvals, approvalKey(u.BotID, u.ResolvedApproval))
+				}
+			}
+		}
+		return
+	}
 	if a.foldMetadata(u) {
 		return
 	}
@@ -230,15 +235,7 @@ func (a *app) fold(u harness.Update) {
 			return
 		}
 	}
-	id := u.ThreadID
-	if id == "" {
-		id = u.BotID
-	}
-	if id != u.BotID {
-		if _, ok := a.threadMeta(id); !ok {
-			a.refreshThreads(u.BotID)
-		}
-	}
+	id := u.BotID
 	t := a.thread(id)
 	t.id, t.botID = id, u.BotID
 	if u.Sync {
@@ -247,10 +244,20 @@ func (a *app) fold(u harness.Update) {
 		}
 		t.sequence = u.Sequence
 		t.pendingMessages = u.QueuedMessages
+		t.running = u.Running
+		t.lives = map[string]*store.Message{}
+		for i := range u.LiveReplies {
+			m := u.LiveReplies[i]
+			t.lives[m.ID] = &m
+		}
 		t.msgs, t.live, t.busy, t.answering, t.queued = u.Messages, u.Reply, u.Busy, u.Answering, u.Queued
 		t.approvals = map[string]*approvalCard{}
 		for _, req := range u.Approvals {
-			t.approvals[approvalKey(u.BotID, req.ID)] = &approvalCard{request: req, botID: u.BotID}
+			issuer := req.BotID
+			if issuer == "" {
+				issuer = u.BotID
+			}
+			t.approvals[approvalKey(issuer, req.ID)] = &approvalCard{request: req, botID: issuer}
 		}
 		return
 	}
@@ -267,7 +274,7 @@ func (a *app) fold(u harness.Update) {
 		t.pendingMessages = slices.DeleteFunc(t.pendingMessages, func(m store.Message) bool { return m.ID == u.User.ID })
 		t.add(*u.User)
 	}
-	t.queued = u.Queued
+	t.queued, t.running = u.Queued, u.Running
 	if t.queued == 0 {
 		t.pendingMessages = nil
 	}
@@ -287,7 +294,14 @@ func (a *app) fold(u harness.Update) {
 		a.status = u.Error
 	}
 	if u.Done {
-		clear(t.approvals)
+		delete(t.lives, u.RunID)
+		if !u.Busy {
+			for id, card := range t.approvals {
+				if card.botID == u.BotID {
+					delete(t.approvals, id)
+				}
+			}
+		}
 		t.busy, t.live, t.answering = u.Busy, nil, ""
 		if u.Reply != nil && (u.Reply.Text != "" || len(u.Reply.Tools) > 0) {
 			t.add(*u.Reply)
@@ -308,6 +322,10 @@ func (a *app) fold(u harness.Update) {
 	t.busy = u.Busy
 	if u.Reply != nil {
 		t.live = u.Reply
+		if t.lives == nil {
+			t.lives = map[string]*store.Message{}
+		}
+		t.lives[u.Reply.ID] = u.Reply
 	}
 	t.answering = u.Answering
 }
@@ -335,13 +353,10 @@ func (a *app) sendReply(b store.Bot, t *thread, text, replyTo string) bool {
 		return false
 	}
 	mode := t.sendMode
-	if mode == "" {
-		mode = "queue"
-	}
 	scope, id := "bot", b.ID
 	switch {
 	case t.roomID != "":
-		scope, id, mode = "room", t.roomID, "queue"
+		scope, id = "room", t.roomID
 	case t.id != "" && t.id != b.ID:
 		scope, id = "thread", t.id
 	}
@@ -438,27 +453,6 @@ func (a *app) openEdit(b store.Bot) {
 	a.newName, a.newEngine, a.newModel, a.newPersona, a.formErr = b.Name, b.Engine, b.Model, b.Persona, ""
 }
 
-// openSessions reads the bot's handoff sessions, both ways.
-func (a *app) openSessions(b store.Bot) {
-	a.sessions = nil
-	for _, o := range a.bots {
-		if o.ID == b.ID {
-			continue
-		}
-		if msgs, err := a.api.HandoffTranscript(b.ID, o.ID); err == nil && len(msgs) > 0 {
-			a.sessions = append(a.sessions, session{label: o.Name + " → " + b.Name, answer: b.Name, msgs: msgs})
-		}
-		if msgs, err := a.api.HandoffTranscript(o.ID, b.ID); err == nil && len(msgs) > 0 {
-			a.sessions = append(a.sessions, session{label: b.Name + " → " + o.Name, answer: o.Name, msgs: msgs})
-		}
-	}
-	a.sessionPick = ""
-	if len(a.sessions) > 0 {
-		a.sessionPick = a.sessions[0].label
-	}
-	a.viewingSessions = true
-}
-
 func (a *app) openFolder(c *ui.Context, b store.Bot) {
 	dir, err := a.api.WorkDir(b.ID)
 	if err != nil {
@@ -474,18 +468,15 @@ func (a *app) deleteBot(id string) {
 		return
 	}
 	a.bots = slices.DeleteFunc(a.bots, func(b store.Bot) bool { return b.ID == id })
-	for _, meta := range a.botThreads[id] {
-		delete(a.threads, meta.ID)
-	}
 	delete(a.threads, id)
-	delete(a.botThreads, id)
+	delete(a.mainThreads, id)
 	a.refreshNavigation()
 	a.selectFirstVisible()
 }
 
 // selectBot shows the bot's chat, reading its replies.
 func (a *app) selectBot(id string) {
-	a.selected, a.selectedThread, a.selectedRoom = id, "", ""
+	a.selected, a.selectedRoom = id, ""
 	a.highlightID = ""
 	a.refreshThreads(id)
 	if b, ok := a.bot(id); ok && b.Unread {
@@ -507,7 +498,7 @@ func (a *app) view(c *ui.Context) {
 		c.Root().Background(ui.Transparent)
 	}
 
-	modal := a.creating || a.deleting || a.viewingSessions || a.settingsOpen || a.optionsOpen || a.workspaceModalOpen()
+	modal := a.creating || a.deleting || a.settingsOpen || a.optionsOpen || a.workspaceModalOpen()
 	if !modal && c.Shortcut(ui.Cmd, ui.KeyN) {
 		a.openCreate()
 	}
@@ -529,7 +520,6 @@ func (a *app) view(c *ui.Context) {
 	ui.Modal(c, &a.optionsOpen, func() { a.optionsView(c) })
 	ui.Modal(c, &a.settingsOpen, func() { a.settingsView(c) })
 	ui.Modal(c, &a.creating, func() { a.botForm(c) })
-	ui.Modal(c, &a.viewingSessions, func() { a.sessionsView(c) })
 	if b, ok := a.bot(a.selected); ok {
 		if ui.AlertDialog(c, &a.deleting, fmt.Sprintf("Delete “%s”?", b.Name),
 			"Its conversation and working folder are deleted too.", "Cancel", "Delete") == 1 {
@@ -709,7 +699,7 @@ func (a *app) header(c *ui.Context, b store.Bot, t *thread) {
 	ui.Row(c).Height(topBar(c)).Gap(10).AlignItems(ui.Center).Padding(0, 14, 0, 20).
 		BorderWidth(0, 0, 1, 0).BorderColor(p.hairline).DragWindow().Children(func() {
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Text(c, a.conversationTitle(b)).FontSize(14).FontWeight(700).SingleLine()
+			ui.Text(c, b.Name).FontSize(14).FontWeight(700).SingleLine()
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				model := b.Model
 				if model == "" {
@@ -726,9 +716,6 @@ func (a *app) header(c *ui.Context, b store.Bot, t *thread) {
 		})
 		if a.iconButton(c, editIcon, "Edit bot", "Edit name, engine and persona").Clicked() {
 			a.openEdit(b)
-		}
-		if a.iconButton(c, historyIcon, "Handoff sessions", "Sessions with other bots").Clicked() {
-			a.openSessions(b)
 		}
 		if a.iconButton(c, folderIcon, "Open working folder", "Open working folder").Clicked() {
 			a.openFolder(c, b)
@@ -945,54 +932,6 @@ func (a *app) tools(c *ui.Context, m *store.Message, done bool) {
 	}
 	box.Children(func() {
 		ui.Collapsible(c, label, open, lines).FontSize(12).TextColor(p.muted)
-	})
-}
-
-func (a *app) sessionsView(c *ui.Context) {
-	p := a.pal
-	ui.Column(c).Width(640).Gap(14).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Handoff sessions").FontSize(17).FontWeight(700).Grow(1)
-			if roundButton(c, 14, p.muted, "Close").Children(func() { ui.Icon(c, closeIcon).Size(14, 14) }).Clicked() {
-				a.viewingSessions = false
-			}
-		})
-		if len(a.sessions) == 0 {
-			ui.Text(c, "No handoff sessions yet. When a bot asks another, their conversation shows here.").FontSize(13).TextColor(p.muted)
-			return
-		}
-		labels := make([]string, len(a.sessions))
-		for i, s := range a.sessions {
-			labels[i] = s.label
-		}
-		ui.Select(c, &a.sessionPick, labels).Label("Session")
-		i := slices.Index(labels, a.sessionPick)
-		if i < 0 {
-			return
-		}
-		s := a.sessions[i]
-		ui.Scroll(c).Height(420).Radius(12).Background(p.bubble).Border(1, p.hairline).Children(func() {
-			ui.Column(c).Gap(16).Padding(14, 16).Children(func() {
-				for _, m := range s.msgs {
-					ui.Column(c.Key(m.ID)).Gap(6).Children(func() {
-						who := s.answer
-						if m.Role == "user" {
-							who = m.From
-						}
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Avatar(c, who, nil).FontSize(10)
-							ui.Text(c, who).FontSize(12.5).FontWeight(600)
-							ui.Text(c, stamp(m.At)).FontSize(11).TextColor(p.faint)
-						})
-						if m.Role == "user" {
-							ui.Text(c, m.Text).FontSize(13.5).Selectable().Padding(8, 12).Radius(10).Background(p.press)
-						} else {
-							markdown.View(c, m.Text, &a.md)
-						}
-					})
-				}
-			})
-		})
 	})
 }
 
