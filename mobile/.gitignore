@@ -1,2 +1,5 @@
 node_modules/
 www/
+ios/App/Chatlink.xcframework/
+android/app/libs/chatlink.aar
+android/app/libs/chatlink-sources.jar

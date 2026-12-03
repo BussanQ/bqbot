@@ -7,8 +7,8 @@ export function createRemoteUI({ bridge, openDialog, field, dialogActions, run, 
     const origins = state.lan_origins || [];
     const certificate = state.certificate_path ? `<details><summary>浏览器证书</summary><p class="form-help">在浏览器中打开局域网地址前，请在设备上安装并信任主机公开证书。</p><button type="button" class="secondary" data-cert>导出公开证书</button></details>` : "";
     const setup = state.enabled
-      ? `<p>${esc(state.origin)}</p><p class="form-help">${state.certificate_path ? "局域网 HTTPS 直连" : "HTTPS 反向代理"} · 监听 ${esc(state.address)} · 已配对 ${state.devices} 台设备</p><button type="button" class="primary" data-pair>配对手机</button><button type="button" class="secondary" data-revoke>撤销所有设备</button>${certificate}`
-      : `${field("连接方式", "connection", origins[0] || "proxy", { select: [...origins.map(url => [url, "局域网直连 · " + url]), ["proxy", "HTTPS 反向代理"]] })}<div data-proxy-field${origins.length ? " hidden" : ""}>${field("代理的 HTTPS 地址", "origin", "", { placeholder: "https://chat.example.com" })}<p class="form-help">将 HTTPS 请求转发至 127.0.0.1:8801，并保留 Host。</p></div><p class="form-help" data-lan-help${origins.length ? "" : " hidden"}>让手机连接同一局域网。开启后，在手机 App 中扫描配对二维码。</p>`;
+      ? `<p>${esc(state.origin)}</p><p class="form-help">${state.certificate_path ? "手机优先局域网 · 跨网自动连接" : "HTTPS 反向代理"} · 监听 ${esc(state.address)} · 已配对 ${state.devices} 台设备</p><button type="button" class="primary" data-pair>配对手机</button><button type="button" class="secondary" data-revoke>撤销所有设备</button>${certificate}`
+      : `${field("连接方式", "connection", origins[0] || "proxy", { select: [...origins.map(url => [url, "局域网直连 · " + url]), ["proxy", "HTTPS 反向代理"]] })}<div data-proxy-field${origins.length ? " hidden" : ""}>${field("代理的 HTTPS 地址", "origin", "", { placeholder: "https://chat.example.com" })}<p class="form-help">将 HTTPS 请求转发至 127.0.0.1:8801，并保留 Host。</p></div><p class="form-help" data-lan-help${origins.length ? "" : " hidden"}>首次在同一局域网扫码。电脑保持在线，手机切到移动网络后也能继续聊天。</p>`;
     openDialog("手机与远程访问", `<form>${setup}${dialogActions(state.enabled ? "关闭远程访问" : "开启远程访问")}</form>`, async (data) => {
       if (state.enabled) await call("disable");
       else {

@@ -5,8 +5,10 @@
   "scripts": {
     "assets": "node prepare.mjs",
     "sync": "npm run assets && cap sync",
-    "ios": "cap open ios",
-    "android": "cap open android"
+    "transport:ios": "node build-transport.mjs ios",
+    "transport:android": "node build-transport.mjs android",
+    "ios": "npm run transport:ios && cap open ios",
+    "android": "npm run transport:android && cap open android"
   },
   "dependencies": {
     "@capacitor/android": "8.3.7",

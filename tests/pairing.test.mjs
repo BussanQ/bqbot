@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { httpsOrigin, loadPairedHost, nativeRequest, pairingCandidate, parsePairingOffer, savePairedHost } from "../web/pairing.js";
+import { httpsOrigin, loadPairedHost, nativeRequest, pairingCandidate, parsePairingOffer, savePairedHost, withMobileRoute } from "../web/pairing.js";
 
 const trust = "sha256/" + Buffer.alloc(32, 7).toString("base64");
 const offer = { bqbot_pair: 1, origin: "https://192.168.20.1:8801", code: "1234567890", trust };
@@ -58,4 +58,29 @@ test("system-trusted HTTPS proxies continue to pair without a LAN authority", as
   } } };
   const result = await nativeRequest(plugins, host, "/pair", { code: offer.code, native: true });
   assert.equal(result.data.ok, true);
+});
+
+test("only an authenticated pinned host supplies the route, alongside the original identity", async () => {
+  const token = "c".repeat(64), tailcat = "tcSecretFromPinnedResponse";
+  const decoded = parsePairingOffer(JSON.stringify({ ...offer, tailcat: "tcInjectedIntoQR" }));
+  const candidate = pairingCandidate(decoded, { origin: "", trust: "system" });
+  assert.equal(candidate.tailcat, undefined);
+  const saved = withMobileRoute({ ...candidate, token }, tailcat);
+  let record, last;
+  const plugins = { PinnedHttp: {
+    savePairing: async data => { record = data.record; },
+    readPairing: async () => ({ record }),
+    request: async args => { last = args; return { status: 200, text: "{}" }; },
+  } };
+  await savePairedHost(plugins, saved);
+  const restored = await loadPairedHost(plugins);
+  await nativeRequest(plugins, restored, "/api/messages", { text: "hello" });
+  assert.deepEqual([last.origin, last.pin, last.token, last.tailcat], [offer.origin, trust, token, tailcat]);
+  await nativeRequest(plugins, restored, "/pair", { code: offer.code });
+  assert.equal(last.tailcat, undefined);
+  assert.equal(last.token, undefined);
+  for (const peer of [candidate, { ...saved, trust: "system" }])
+    assert.throws(() => withMobileRoute(peer, tailcat));
+  record = JSON.stringify({ ...saved, tailcat: "https://unpaired.example" });
+  await assert.rejects(loadPairedHost(plugins));
 });

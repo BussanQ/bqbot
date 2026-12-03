@@ -39,6 +39,7 @@ type Gateway struct {
 	backend         Backend
 	origin          string
 	server          *http.Server
+	tunnel          *gatewayTunnel
 	address         string
 	certificatePath string
 	pairTrust       string
@@ -85,14 +86,24 @@ func parseOrigin(origin string) (*url.URL, error) {
 	return u, nil
 }
 
+func chatHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+}
+
 func serveGateway(backend Backend, origin string, ln net.Listener, config *tls.Config, certificatePath, pairTrust, sessionDir string) (*Gateway, error) {
 	g := &Gateway{backend: backend, origin: origin, address: ln.Addr().String(), certificatePath: certificatePath, pairTrust: pairTrust, sessionDir: sessionDir, sessions: map[string]deviceGrant{}}
 	if err := g.loadSessions(); err != nil {
 		ln.Close()
 		return nil, err
 	}
-	g.server = &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	g.server = chatHTTPServer(g)
 	if config != nil {
+		k, err := tunnelIdentity(sessionDir, origin)
+		if err != nil {
+			ln.Close()
+			return nil, err
+		}
+		g.startTunnel(k, config.Clone())
 		g.server.TLSConfig = config
 		go g.server.ServeTLS(ln, "", "")
 	} else {
@@ -105,7 +116,11 @@ func (g *Gateway) Close() error {
 	g.closed = true
 	g.expires = time.Time{}
 	g.mu.Unlock()
-	return g.server.Close()
+	err := g.server.Close()
+	if g.tunnel != nil {
+		g.tunnel.close()
+	}
+	return err
 }
 func (g *Gateway) Revoke() error {
 	g.mu.Lock()
@@ -255,6 +270,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, 401)
 		return
 	}
+	if r.URL.Path == "/api/mobile-route" && r.Method == http.MethodGet && bearer && g.tunnel != nil {
+		respond(w, http.StatusOK, map[string]string{"tailcat": g.tunnel.address})
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		g.chatAPI(w, r)
 		return
@@ -386,7 +405,11 @@ func (g *Gateway) pair(w http.ResponseWriter, r *http.Request) {
 	g.sessions = next
 	g.expires = time.Time{}
 	if req.Native {
-		respond(w, 200, map[string]string{"device_token": token})
+		paired := map[string]string{"device_token": token}
+		if g.tunnel != nil {
+			paired["tailcat"] = g.tunnel.address
+		}
+		respond(w, 200, paired)
 		return
 	}
 

@@ -11,6 +11,15 @@ function validTrust(value) {
   return value === "system" || (typeof value === "string" && /^sha256\/[A-Za-z0-9+/]{43}=$/.test(value));
 }
 
+// This address includes a shared secret and comes only from the pinned HTTPS response.
+export function withMobileRoute(host, address) {
+  if (address == null || address === "") return host;
+  if (host.trust === "system" || !host.token || typeof address !== "string"
+      || address.length > 4096 || !/^tc[A-Za-z0-9_-]+$/.test(address))
+    throw Error("主机的跨网连接信息无效。");
+  return { ...host, tailcat: address };
+}
+
 export function parsePairingOffer(text) {
   const invalid = "请扫描 bqbot 桌面生成的配对二维码，或粘贴完整配对信息。";
   if (typeof text !== "string" || text.length > 4096) throw Error(invalid);
@@ -28,7 +37,7 @@ export async function loadPairedHost(plugins) {
   if (!host || httpsOrigin(host.origin) !== host.origin || !validTrust(host.trust)
       || typeof host.token !== "string" || (host.token !== "" && !/^[0-9a-f]{64}$/.test(host.token)))
     throw Error("已保存的配对信息无效，请重新扫描电脑上的二维码。");
-  return host;
+  return withMobileRoute(host, host.tailcat);
 }
 
 export async function savePairedHost(plugins, host) {
@@ -47,7 +56,8 @@ export async function nativeRequest(plugins, host, path, body, etag) {
   if (host.trust !== "system") {
     if (!validTrust(host.trust)) throw Error("主机公钥指纹无效，请重新扫码。");
     const result = await plugins.PinnedHttp.request({
-      origin: host.origin, path, pin: host.trust, token: host.token || undefined,
+      origin: host.origin, path, pin: host.trust, token: path !== "/pair" && host.token || undefined,
+      tailcat: path !== "/pair" && host.token ? host.tailcat : undefined,
       body: JSON.stringify(body), etag: etag || undefined,
     });
     return { status: result.status, data: result.text ? JSON.parse(result.text) : null, etag: result.etag };

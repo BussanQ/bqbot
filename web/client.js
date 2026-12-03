@@ -1,5 +1,5 @@
 // Browser and Capacitor clients share the same paired workspace API and conversation UI.
-import { httpsOrigin, loadPairedHost, nativeRequest, pairingCandidate, parsePairingOffer, savePairedHost } from "./pairing.js";
+import { httpsOrigin, loadPairedHost, nativeRequest, pairingCandidate, parsePairingOffer, savePairedHost, withMobileRoute } from "./pairing.js";
 
 const native = !!window.Capacitor?.isNativePlatform?.();
 const $ = (id) => document.getElementById(id);
@@ -319,7 +319,7 @@ export async function startClient(refresh) {
   $("client-logout").onclick = async () => {
     try {
       await request("/logout", {});
-      if (native && !legacy) await savePairedHost(window.Capacitor.Plugins, { ...host, token: "" });
+      if (native && !legacy) await savePairedHost(window.Capacitor.Plugins, { origin: host.origin, trust: host.trust, token: "" });
       location.reload();
     } catch (e) {
       $("status").hidden = false;
@@ -340,12 +340,13 @@ export async function startClient(refresh) {
 
   async function pair(offer) {
     if (restoreError && offer.trust === "system") throw Error(restoreError);
-    const candidate = pairingCandidate(offer, host);
+    let candidate = pairingCandidate(offer, host);
     const result = await request("/pair", { code: offer.code, native }, candidate);
     if (native) {
       if (!/^[0-9a-f]{64}$/.test(result?.device_token || "")) throw Error("主机未返回有效设备凭据。");
       candidate.token = result.device_token;
       try {
+        candidate = withMobileRoute(candidate, result.tailcat);
         await savePairedHost(window.Capacitor.Plugins, candidate);
       } catch (error) {
         // The code has already been redeemed. Revoke the unsaved session on this host.
@@ -408,27 +409,52 @@ export async function startClient(refresh) {
     });
   };
 
-  const initial = generation;
-  if (!native || host.token || legacy) {
+  let retryAt = 0, restoring = false;
+  async function restore() {
+    const version = generation, peer = host;
+    retryAt = 0;
+    restoring = true;
     try {
-      const restored = await request("/api/directory");
-      if (initial === generation) {
+      const restored = await request("/api/directory", undefined, peer);
+      if (version !== generation) return;
+      // Older native pairings can obtain a route during their next authenticated LAN visit.
+      if (native && peer.token && peer.trust !== "system" && !peer.tailcat) {
+        const route = await request("/api/mobile-route", undefined, peer).catch(error => {
+          if (error.status === 401 || error.code === "PIN_VALIDATION") throw error;
+          return null;
+        });
+        if (version !== generation) return;
+        if (route?.tailcat) {
+          const upgraded = withMobileRoute(peer, route.tailcat);
+          await savePairedHost(window.Capacitor.Plugins, upgraded);
+          if (version !== generation) return;
+          host = upgraded;
+        }
+      }
+      if (version === generation) {
         directory = restored;
         directoryAt = Date.now();
         connected();
       }
     } catch (error) {
-      if (initial === generation && (host.token || error.code === "PIN_VALIDATION")) {
+      if (version === generation && (peer.token || error.code === "PIN_VALIDATION")) {
         $("client-error").textContent = error.status === 401 ? "配对已过期，请在电脑上重新生成配对码。" : error.message;
+        if (peer.token && !error.status && error.code !== "PIN_VALIDATION") retryAt = Date.now() + 5000;
       }
+    } finally {
+      restoring = false;
     }
   }
+  if (!native || host.token || legacy) await restore();
   await refresh();
   setInterval(() => {
-    if (authenticated && !document.hidden)
+    if (document.hidden) return;
+    if (authenticated)
       refresh().catch((e) => {
         $("status").hidden = false;
         $("status").textContent = e.message;
       });
+    else if (retryAt && Date.now() >= retryAt && !restoring && !submit.disabled)
+      restore().then(() => authenticated && refresh()).catch(e => { $("client-error").textContent = e.message; });
   }, 1500);
 }

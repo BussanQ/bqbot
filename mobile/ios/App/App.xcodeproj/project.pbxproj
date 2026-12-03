@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C49F330A13AC441D928CD462 /* Chatlink.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 19824327C75E454986623DE0 /* Chatlink.xcframework */; };
 		F21B871B921745F1AA002001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F21B871B921745F1AA002002 /* PrivacyInfo.xcprivacy */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
 		4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = 4D22ABE82AF431CB00220026 /* CapApp-SPM */; };
@@ -14,7 +15,6 @@
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
 		C31040C93FD645B28B96F57B /* ChatViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BE2CA9FBA084D42AB1383D1 /* ChatViewController.swift */; };
 		9DD7D13D5E44421694D55807 /* PinnedHttpPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFBEBFF979934BBCB694175E /* PinnedHttpPlugin.swift */; };
-		EC6E2C09870641E8A1C24F99 /* PinnedSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13059FEC02644ECBBD844541 /* PinnedSession.swift */; };
 		504EC30D1FED79650016851F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30B1FED79650016851F /* Main.storyboard */; };
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
@@ -22,6 +22,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		19824327C75E454986623DE0 /* Chatlink.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = Chatlink.xcframework; sourceTree = "<group>"; };
 		F21B871B921745F1AA002002 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
@@ -29,7 +30,6 @@
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		1BE2CA9FBA084D42AB1383D1 /* ChatViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViewController.swift; sourceTree = "<group>"; };
 		DFBEBFF979934BBCB694175E /* PinnedHttpPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinnedHttpPlugin.swift; sourceTree = "<group>"; };
-		13059FEC02644ECBBD844541 /* PinnedSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinnedSession.swift; sourceTree = "<group>"; };
 		504EC30C1FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
@@ -43,6 +43,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C49F330A13AC441D928CD462 /* Chatlink.xcframework in Frameworks */,
 				4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -53,6 +54,7 @@
 		504EC2FB1FED79650016851F = {
 			isa = PBXGroup;
 			children = (
+				19824327C75E454986623DE0 /* Chatlink.xcframework */,
 				958DCC722DB07C7200EA8C5F /* debug.xcconfig */,
 				504EC3061FED79650016851F /* App */,
 				504EC3051FED79650016851F /* Products */,
@@ -74,7 +76,6 @@
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				1BE2CA9FBA084D42AB1383D1 /* ChatViewController.swift */,
 				DFBEBFF979934BBCB694175E /* PinnedHttpPlugin.swift */,
-				13059FEC02644ECBBD844541 /* PinnedSession.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -171,7 +172,6 @@
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				C31040C93FD645B28B96F57B /* ChatViewController.swift in Sources */,
 				9DD7D13D5E44421694D55807 /* PinnedHttpPlugin.swift in Sources */,
-				EC6E2C09870641E8A1C24F99 /* PinnedSession.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
