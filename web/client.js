@@ -11,6 +11,11 @@ let authenticated = false,
   generation = 0,
   directoryAt = 0;
 
+function showClientScreen(screen) {
+  $("client-pair").hidden = screen !== "pair";
+  $("client-connecting").hidden = screen !== "connecting";
+  document.querySelector(".workspace").hidden = screen !== "workspace";
+}
 function pairScreen(message = "") {
   authenticated = false;
   selected = directory = null;
@@ -25,14 +30,12 @@ function pairScreen(message = "") {
   $("client-manual-toggle").hidden = !native;
   $("client-manual-toggle").setAttribute("aria-expanded", "false");
   $("client-scan").hidden = !native;
-  $("client-pair").hidden = false;
-  document.querySelector(".workspace").hidden = true;
+  showClientScreen("pair");
 }
 function connected() {
   authenticated = true;
   $("client-code").value = "";
-  $("client-pair").hidden = true;
-  document.querySelector(".workspace").hidden = false;
+  showClientScreen("workspace");
 }
 async function request(path, body, peer = host) {
   const headers = {};
@@ -295,6 +298,7 @@ export async function startClient(refresh) {
   document.documentElement.dataset.client = native ? "mobile" : "web";
   let restoreError = "", legacy = false;
   if (native) {
+    document.querySelector(".workspace").hidden = true;
     try {
       const saved = await loadPairedHost(window.Capacitor.Plugins);
       if (saved) host = saved;
@@ -315,7 +319,8 @@ export async function startClient(refresh) {
       $("client-server").disabled = $("client-server-field").hidden;
     };
   }
-  pairScreen(restoreError);
+  if (native && (host.token || legacy)) showClientScreen("connecting");
+  else pairScreen(restoreError);
   configureKeyboardAccessory();
   $("client-nav").onclick = () => document.documentElement.toggleAttribute("data-nav-open");
   $("client-shade").onclick = () => document.documentElement.removeAttribute("data-nav-open");
@@ -413,8 +418,13 @@ export async function startClient(refresh) {
   };
 
   let retryAt = 0, restoring = false;
+  $("client-change-host").onclick = () => {
+    retryAt = 0;
+    pairScreen();
+  };
   async function restore() {
     const version = generation, peer = host;
+    if (retryAt) $("client-connect-status").textContent = "正在重新连接…";
     retryAt = 0;
     restoring = true;
     try {
@@ -440,9 +450,13 @@ export async function startClient(refresh) {
         connected();
       }
     } catch (error) {
-      if (version === generation && (peer.token || error.code === "PIN_VALIDATION")) {
-        $("client-error").textContent = error.status === 401 ? "配对已过期，请在电脑上重新生成配对码。" : error.message;
-        if (peer.token && !error.status && error.code !== "PIN_VALIDATION") retryAt = Date.now() + 5000;
+      if (native && version === generation) {
+        if (error.status === 401) pairScreen("配对已失效，请在电脑上重新生成配对码。");
+        else if (error.code === "PIN_VALIDATION") pairScreen(error.message);
+        else {
+          $("client-connect-status").textContent = "暂时无法连接，将自动重试。";
+          retryAt = Date.now() + 5000;
+        }
       }
     } finally {
       restoring = false;

@@ -2089,22 +2089,22 @@ input[type=checkbox] { accent-color: var(--accent); }
 
 /* The paired clients use the desktop chat layout with a drawer on smaller screens. */
 #client-nav, #client-shade, #client-logout { display: none; }
-#client-pair {
+.client-entry {
   height: 100dvh; overflow: auto; display: grid; place-items: center;
   padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
   background: var(--bg); color: var(--text);
 }
-#client-form {
+.client-card {
   display: grid; gap: 14px; width: min(100%, 380px); padding: 28px;
   border: 1px solid var(--line); border-radius: 18px; background: var(--surface);
 }
 #client-manual, #client-camera { display: grid; gap: 12px; }
 #client-camera-preview { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 12px; background: #171b19; }
 .pair-qr { display: block; margin: 12px auto; width: min(280px, 100%); height: auto; image-rendering: pixelated; }
-#client-form h1, #client-form p { margin: 0; }
+.client-card h1, .client-card p { margin: 0; }
 #client-form label { display: grid; gap: 6px; }
 #client-form input { width: 100%; padding: 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 16px; }
-#client-form p { color: var(--muted); }
+.client-card p { color: var(--muted); }
 #client-form #client-error { color: var(--danger); }
 #client-error:empty { display: none; }
 [data-client] .workspace { height: 100dvh; padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }

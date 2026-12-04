@@ -13,7 +13,15 @@
     <script type="module" src="./app.js"></script>
   </head>
   <body>
-    <section id="client-pair" hidden><form id="client-form">
+    <section id="client-connecting" class="client-entry" hidden>
+      <div class="client-card">
+        <span class="brand-mark" aria-hidden="true">bq</span>
+        <h1>正在连接已配对的电脑…</h1>
+        <p id="client-connect-status" role="status">连通后会自动进入工作空间。</p>
+        <button id="client-change-host" type="button" class="secondary">连接其他电脑</button>
+      </div>
+    </section>
+    <section id="client-pair" class="client-entry" hidden><form id="client-form" class="client-card">
       <span class="brand-mark" aria-hidden="true">bq</span><h1>连接到 bqbot</h1>
       <p id="client-pair-help">在桌面「设置 → 远程访问」点击「配对手机」，输入显示的十位配对码。</p>
       <button id="client-scan" type="button" class="primary" hidden>扫码连接</button>
