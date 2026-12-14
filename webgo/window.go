@@ -42,7 +42,7 @@ func Run(api *service.Client) error {
 			URL:                  "/",
 			TitleBarStyle:        mygo.TitleBarHidden,
 			TrafficLightPosition: &mygo.Point{X: 20, Y: 20},
-			BackgroundColor:      "light-dark(#faf9f6, #171a18)",
+			BackgroundColor:      "light-dark(#fcfdfc, #191f1d)",
 		})
 		// Keep the privileged bridge on the bundled application page.
 		win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) { e.PreventDefault() })

@@ -75,7 +75,7 @@ export function createModelPicker({ getBot, getKey, getEngines, read, save, upda
     effort.replaceChildren(new Option(defaultLevel ? `沿用 Agent 默认（${effortNames[defaultLevel] || defaultLevel}）` : "沿用 Agent 默认", ""), ...choices.map((v) => new Option(effortNames[v] || v, v)));
     effort.value = bot.effort || ""; effort.disabled = pending || !choices.length;
     if (!choices.length) effort.options[0].text = "此模型未提供推理档位";
-    select.disabled = policy.disabled = pending;
+    select.disabled = !!pending;
     reload.disabled = pending || !!entry.loading;
     note.textContent = error || (pending ? "正在保存…" : entry.loading ? "正在读取模型…" : entry.notice || "适用于此伙伴的所有对话，从下一轮生效。");
     position();

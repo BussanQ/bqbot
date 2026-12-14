@@ -18,7 +18,7 @@ const paths = {
   plus: "M12 5v14M5 12h14",
   search: "M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
   settings:
-    "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M9 3l-1 3-3 1-2 4 2 2v4l4 3 3-1 3 1 4-3v-4l2-2-2-4-3-1-1-3z",
+    "M9.8 2h4.4l.6 2.7 2.1 1.2 2.7-.8 2.2 3.8-2.1 1.9v2.4l2.1 1.9-2.2 3.8-2.7-.8-2.1 1.2-.6 2.7H9.8l-.6-2.7-2.1-1.2-2.7.8-2.2-3.8 2.1-1.9v-2.4L2.2 8.9l2.2-3.8 2.7.8 2.1-1.2zM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0",
   sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1",
   moon: "M20 15A9 9 0 0 1 9 4 9 9 0 1 0 20 15",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
@@ -31,8 +31,11 @@ const paths = {
   down: "M12 5v14m-6-6 6 6 6-6",
   stop: "M6 6h12v12H6z",
   close: "m6 6 12 12M18 6 6 18",
-  spark: "m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z",
-  code: "m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18",
+  bulb: "M9 16c0-3-3-3.5-3-7a6 6 0 1 1 12 0c0 3.5-3 4-3 7zm1 3h4m-3 3h2M2 9h1m18 0h1M4 2l1 1m14 0 1-1",
+  feather: "M3 21 15 9m-9 9v-5l8-8a4.25 4.25 0 0 1 6 6l-2 2h-4l2 2-3 3H6Z",
+  code: "m6.5 7-5 5 5 5m11-10 5 5-5 5M14 4l-4 16",
+  diagonal: "M5 19 19 5M6 5h13v13",
+  bot: "M12 7C8 7 6 5 6 2q4.5 0 6 3.5Q13.5 1 19 1q0 6-7 6ZM9 8h6a6.5 6.5 0 0 1 0 13H9A6.5 6.5 0 0 1 9 8Zm-1 5v3a1 1 0 0 0 2 0v-3a1 1 0 0 0-2 0Zm6 0v3a1 1 0 0 0 2 0v-3a1 1 0 0 0-2 0Z",
   pen: "m16 3 5 5-12 12H4v-5zM13 6l5 5",
   leaf: "M20 3C5 2 1 10 6 16s15 1 14-13M5 21l10-12",
   lock: "M6 10h12v11H6zM8 10V6a4 4 0 0 1 8 0v4",
@@ -53,7 +56,7 @@ const paths = {
   phone: "M7 2h10v20H7zM11 18h2",
   call: "M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2",
   mute: "M11 5 6 9H3v6h3l5 4zM16 9l5 6M21 9l-5 6",
-  attachment: "m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9m-6 12 8-8",
+  attachment: "m20.5 11.5-8.8 8.8a6 6 0 0 1-8.5-8.5l9.5-9.5a4 4 0 0 1 5.7 5.7l-9.5 9.5a2 2 0 0 1-2.8-2.8l8.8-8.8",
   image: "M4 4h16v16H4zM9 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3M20 15l-5-5L5 20",
   refresh: "M20 11a8 8 0 1 0-2 6M20 5v6h-6",
   tool: "M14 6a4 4 0 0 0 5 5l-9 9a2 2 0 0 1-3-3l9-9a4 4 0 0 1-2-2M15 3l2 2",
@@ -104,8 +107,11 @@ const scope = (c) => ({
   id: c.room_id || c.id,
   scope: c.room_id ? "room" : "thread",
 });
-const avatar = (b = {}, large = false) =>
-  `<span class="avatar${large ? " large" : ""}" data-engine="${esc(b.engine || "echo")}">${esc(b.avatar || (b.engine === "bqbot" && b.name === "bqbot" ? "bq" : (b.name || "B").slice(0, 1).toUpperCase()))}</span>`;
+function avatar(b = {}, large = false) {
+  const builtIn = !b.avatar && b.engine === "bqbot" && b.name === "bqbot";
+  const mark = builtIn ? icon("bot") : esc(b.avatar || (b.name || "B").slice(0, 1).toUpperCase());
+  return `<span class="avatar${large ? " large" : ""}" data-engine="${esc(b.engine || "echo")}">${mark}</span>`;
+}
 const time = (at) =>
   at
     ? new Date(at).toLocaleTimeString("zh-CN", {
@@ -245,7 +251,12 @@ function renderNavigation() {
           const selected =
             state.conversation?.bot_id === b.id && !state.conversation?.room_id;
           const unread = b.unread || state.unread[b.id] > 0;
-          return `<button class="agent-row ${selected ? "selected" : ""}" data-select="${esc(b.id)}" aria-current="${selected ? "page" : "false"}">${avatar(b)}<span class="agent-label"><span class="agent-name">${esc(b.name)}${b.pinned ? " ·" : ""}</span><span class="agent-meta">${b.primary ? "主 Bot · " : ""}${esc(agentName(b.engine))}${b.hidden ? " · 已隐藏" : ""}</span></span>${unread ? '<span class="nav-dot" aria-label="未读"></span>' : ""}</button>`;
+          const engine = agentName(b.engine);
+          const meta = [b.primary && "主 Bot", (!b.primary || engine !== b.name) && engine, b.hidden && "已隐藏"];
+          return `<button class="agent-row ${selected ? "selected" : ""}" data-select="${esc(b.id)}" aria-current="${selected ? "page" : "false"}">
+            ${avatar(b)}<span class="agent-label"><span class="agent-name">${esc(b.name)}${b.pinned ? icon("pin") : ""}</span>
+            <span class="agent-meta">${esc(meta.filter(Boolean).join(" · "))}</span></span>
+            ${unread ? '<span class="nav-dot" aria-label="未读"></span>' : ""}</button>`;
         })
         .join("")
     : '<p class="nav-empty">添加一位伙伴，<br>开启你的第一段对话。</p>';
@@ -255,7 +266,8 @@ function renderNavigation() {
         (r) =>
           `<button class="room-row ${state.conversation?.room_id === r.id ? "selected" : ""}" data-room="${esc(r.id)}">${icon("hash")}<span class="agent-label">${esc(r.name)}</span>${state.unread["room:" + r.id] ? '<span class="nav-dot"></span>' : ""}</button>`,
       )
-      .join("") || '<p class="nav-empty">暂无协作空间</p>';
+      .join("") || `<p class="nav-empty">${icon("users")}暂无协作空间</p>`;
+  $("show-hidden").hidden = !showHidden && !state.bots?.some((b) => b.hidden);
   $("show-hidden").textContent = showHidden
     ? "收起隐藏伙伴"
     : "显示已隐藏的伙伴";
@@ -292,26 +304,24 @@ function renderWelcome() {
     b = currentBot(),
     r = currentRoom();
   const empty = !(c?.messages?.length || c?.pending?.length || c?.busy);
+  const emptyState = $("welcome-empty");
+  if (c && emptyState.firstChild) emptyState.replaceChildren();
   $("welcome").hidden = !empty;
   if (!empty) return;
-  if (!c && client) {
-    $("welcome").innerHTML = '<h2>已连接</h2><p>从列表选择对话，或在设置中管理已授权的模型连接。</p>';
-    return;
-  }
+  emptyState.hidden = !!c;
+  $("welcome-chat").hidden = !c;
   if (!c) {
-    if (!$("welcome").querySelector("[data-agent-directory]"))
-      $("welcome").innerHTML = `<div class="welcome-emblem">${icon("chat")}</div><h2>选择 Agent</h2><p>选择伙伴使用的引擎，也可以用 Echo 离线试聊。</p><div data-agent-directory></div>`;
+    if (client)
+      emptyState.innerHTML = '<h2>已连接</h2><p>从列表选择对话，或在设置中管理已授权的模型连接。</p>';
+    else if (!emptyState.querySelector("[data-agent-directory]"))
+      emptyState.innerHTML = `<h2>选择 Agent</h2><p>选择伙伴使用的引擎，也可以用 Echo 离线试聊。</p><div data-agent-directory></div>`;
     return;
   }
-  $("welcome").innerHTML =
-    `<div class="welcome-emblem" aria-hidden="true">${r ? icon("users") : "bq"}</div>
-      <h2>${r ? esc(r.name) : "与 " + esc(b?.name || "伙伴") + " 对话"}</h2>
-      <p>${r ? "输入 @ 指定伙伴，或发给整个群聊。" : "发送消息，或选择一个任务开始。"}</p>
-      <div class="suggestions">
-        <button class="suggestion" data-prompt="帮我梳理一个想法。请先问我几个问题，了解我的目标和目前的思路。">${icon("spark")}<strong>梳理想法</strong><small>明确目标与下一步</small></button>
-        <button class="suggestion" data-prompt="帮我写一份清晰、自然的内容。请先了解我的主题、读者和希望表达的观点。">${icon("pen")}<strong>起草内容</strong><small>从提纲开始写作</small></button>
-        <button class="suggestion" data-prompt="帮我分析一个代码问题。请先询问技术栈、预期行为和我遇到的问题。">${icon("code")}<strong>分析代码</strong><small>定位问题与原因</small></button>
-      </div>`;
+  $("welcome-greeting").hidden = !!r;
+  $("welcome-name").textContent = r?.name || b?.name || "伙伴";
+  $("welcome-description").textContent = r
+    ? "输入 @ 指定伙伴，或发给整个群聊。"
+    : "说说你的想法，或选一个任务开始。";
 }
 function toolLinesHTML(message) {
   if (!message.tools?.length) return "";
@@ -1412,9 +1422,15 @@ try {
 const media = matchMedia("(prefers-color-scheme: dark)");
 function applyTheme() {
   const dark = theme ? theme === "dark" : media.matches;
-  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const root = document.documentElement;
+  const next = dark ? "dark" : "light";
+  if (root.dataset.theme === next) return;
+  // Paint the whole palette together before re-enabling hover transitions.
+  root.classList.add("changing-theme");
+  root.dataset.theme = next;
   $("theme").innerHTML = icon(dark ? "moon" : "sun");
   $("theme").title = dark ? "切换为浅色" : "切换为深色";
+  requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove("changing-theme")));
 }
 $("theme").onclick = () => {
   theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";

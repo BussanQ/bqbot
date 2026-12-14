@@ -15,15 +15,16 @@
   <body>
     <section id="client-connecting" class="client-entry" hidden>
       <div class="client-card">
-        <span class="brand-mark" aria-hidden="true">bq</span>
+        <span class="brand-mark" aria-hidden="true"></span>
         <h1>正在连接已配对的电脑…</h1>
         <p id="client-connect-status" role="status">连通后会自动进入工作空间。</p>
         <button id="client-change-host" type="button" class="secondary">连接其他电脑</button>
       </div>
     </section>
     <section id="client-pair" class="client-entry" hidden><form id="client-form" class="client-card">
-      <span class="brand-mark" aria-hidden="true">bq</span><h1>连接到 bqbot</h1>
-      <p id="client-pair-help">在桌面「设置 → 远程访问」点击「配对手机」，输入显示的十位配对码。</p>
+      <img class="pair-art" src="./welcome.png" alt="" width="640" height="385" />
+      <h1>连接到 bqbot</h1>
+      <p id="client-pair-help">在电脑上打开「设置 → 远程访问」，点击「配对手机」，然后输入十位配对码。</p>
       <button id="client-scan" type="button" class="primary" hidden>扫码连接</button>
       <div id="client-camera" hidden>
         <video id="client-camera-preview" autoplay muted playsinline aria-label="配对二维码取景框"></video>
@@ -41,7 +42,7 @@
       <button id="client-shade" aria-label="关闭导航"></button><aside class="sidebar" aria-label="工作空间导航">
         <div class="window-space" aria-hidden="true"></div>
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true">bq</span><span>bqbot</span>
+          <span class="brand-mark" aria-hidden="true"></span><span>bqbot</span>
         </div>
         <button class="search-trigger" id="search">
           <span data-icon="search"></span><span>搜索所有对话</span
@@ -55,20 +56,21 @@
             <span>我的伙伴</span><span id="bot-count">0</span>
           </div>
           <nav id="bots" aria-label="AI 伙伴"></nav>
+          <button class="subtle reveal-hidden" id="show-hidden" hidden>
+            显示已隐藏的伙伴
+          </button>
           <div class="section-label room-label">
             <span>协作空间</span
             ><button
               class="icon-button"
               id="new-room"
               aria-label="新建协作空间"
+              title="新建协作空间"
             >
               <span data-icon="plus"></span>
             </button>
           </div>
           <nav id="rooms" aria-label="协作空间"></nav>
-          <button class="subtle reveal-hidden" id="show-hidden">
-            显示已隐藏的伙伴
-          </button>
         </div>
         <div class="sidebar-bottom">
           <button id="client-logout" class="footer-button">断开设备</button><button id="settings" class="footer-button">
@@ -89,6 +91,7 @@
             <button type="button" id="conversation-config" hidden>
               <span id="conversation-avatar" aria-hidden="true"></span>
               <span id="conversation-name"></span>
+              <span data-icon="chevron"></span>
             </button>
           </h1>
           <span id="conversation-status" hidden></span>
@@ -111,7 +114,28 @@
             <div id="status" class="status-banner" role="alert" hidden></div>
             <div class="message-scroll" id="message-scroll">
               <div class="conversation-width">
-                <section id="welcome" class="welcome"></section>
+                <section id="welcome" class="welcome" hidden>
+                  <div id="welcome-empty" hidden></div>
+                  <div id="welcome-chat" hidden>
+                    <img class="welcome-art" src="./welcome.png" alt="" width="640" height="385" />
+                    <h2><span id="welcome-greeting">你好，我是 </span><span id="welcome-name"></span></h2>
+                    <p id="welcome-description"></p>
+                    <div class="suggestions">
+                      <button class="suggestion" data-prompt="帮我梳理一个想法。请先问我几个问题，了解我的目标和目前的思路。">
+                        <span class="suggestion-icon" data-icon="bulb"></span><span data-icon="diagonal"></span>
+                        <strong>梳理想法</strong><small>明确目标与下一步</small>
+                      </button>
+                      <button class="suggestion" data-prompt="帮我写一份清晰、自然的内容。请先了解我的主题、读者和希望表达的观点。">
+                        <span class="suggestion-icon" data-icon="feather"></span><span data-icon="diagonal"></span>
+                        <strong>起草内容</strong><small>从提纲开始写作</small>
+                      </button>
+                      <button class="suggestion" data-prompt="帮我分析一个代码问题。请先询问技术栈、预期行为和我遇到的问题。">
+                        <span class="suggestion-icon" data-icon="code"></span><span data-icon="diagonal"></span>
+                        <strong>分析代码</strong><small>定位问题与原因</small>
+                      </button>
+                    </div>
+                  </div>
+                </section>
                 <button type="button" id="older-messages" class="secondary" hidden>加载更早的消息</button>
                 <div id="messages" role="log" aria-label="聊天消息"></div>
                 <div id="typing" class="typing" role="status" hidden>
@@ -190,7 +214,7 @@
                 </div>
               </div>
               <div class="composer-hint">
-                <span><kbd>Enter</kbd> 发送 <kbd>Shift Enter</kbd> 换行</span
+                <span><kbd>Enter</kbd> 发送 <kbd>Shift + Enter</kbd> 换行</span
                 ><span id="steer-hint" hidden></span>
               </div>
             </div>
