@@ -3,7 +3,7 @@
 #
 # Usage: scripts/build-app.sh [-a arm64|amd64|universal] [-s identity] [--dmg] [--open]
 #   -a, --arch      target architecture (default: host architecture)
-#   -s, --sign      codesign identity (default: mygo.json, or "-" for ad hoc)
+#   -s, --sign      override local bqbot.macosSigningIdentity or mygo.json ("-" for ad hoc)
 #   --dmg           also create the disk image
 #   --open          reveal the built app in Finder
 set -eu
@@ -15,7 +15,7 @@ case "$(uname -m)" in
   x86_64) arch=amd64 ;;
   *) arch=arm64 ;;
 esac
-sign=""
+sign=$(git config --local --get bqbot.macosSigningIdentity 2>/dev/null || :)
 dmg=0
 reveal=0
 

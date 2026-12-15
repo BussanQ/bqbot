@@ -4,6 +4,17 @@
 
 ## 本地构建
 
+在 Mac 上开发时，运行 `./scripts/build-app.sh` 生成当前架构的 `bqbot.app`。如需固定签名，先用 `security find-identity -v -p codesigning` 找到 Apple Development 证书，再将其 40 位指纹保存到当前仓库的本地配置中。
+
+```sh
+git config --local bqbot.macosSigningIdentity "<证书指纹>"
+./scripts/build-app.sh
+```
+
+脚本使用同一身份签名主应用和内置 CUA 驱动。单次构建可用 `--sign` 覆盖，`--sign -` 使用临时签名。证书更换后需更新指纹。直接运行 MyGo 和发布工作流仍使用各自的签名配置。
+
+也可以使用以下命令单独编译可执行文件或通过 MyGo 生成安装包。
+
 ```sh
 go build -o build/bqbot .
 go run github.com/egoist/mygo/cmd/mygo@v0.7.1 build -platform darwin/arm64
