@@ -8,6 +8,7 @@ let host = { origin: native ? "" : location.origin, trust: "system", token: "" }
 let selected = null, directory = null;
 let lastView = null, historyPage = null;
 let authenticated = false,
+  prioritizeConversation = false,
   generation = 0,
   directoryAt = 0;
 
@@ -18,6 +19,7 @@ function showClientScreen(screen) {
 }
 function pairScreen(message = "") {
   authenticated = false;
+  prioritizeConversation = false;
   selected = directory = null;
   lastView = historyPage = null;
   generation++;
@@ -38,6 +40,7 @@ function connected() {
   showClientScreen("workspace");
 }
 async function request(path, body, peer = host) {
+  const version = generation;
   const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const conversation = path.startsWith("/api/conversation?") && !new URLSearchParams(path.split("?")[1]).has("before");
@@ -74,7 +77,7 @@ async function request(path, body, peer = host) {
     error.status = status;
     throw error;
   }
-  if (conversation && peer === host) lastView = { path, etag, data };
+  if (conversation && peer === host && version === generation) lastView = { path, etag, data };
   return data;
 }
 function target(scope, id) {
@@ -86,9 +89,13 @@ function target(scope, id) {
 async function state() {
   if (!authenticated) return empty();
   const version = generation;
-  if (!directory || Date.now() - directoryAt > 15000) {
+  // On a tap, load the known chat first. The next poll still refreshes a stale
+  // directory, and explicit invalidations after edits always take priority.
+  const deferDirectory = prioritizeConversation && directoryAt !== 0;
+  prioritizeConversation = false;
+  if (!directory || (!deferDirectory && Date.now() - directoryAt > 15000)) {
     const current = await request("/api/directory");
-    if (version !== generation) return state();
+    if (version !== generation) return null;
     directory = current;
     directoryAt = Date.now();
     if (selected) {
@@ -105,7 +112,7 @@ async function state() {
   }
   const choice = selected;
   let c = choice ? await request("/api/conversation?" + new URLSearchParams(choice)) : null;
-  if (version !== generation) return state();
+  if (version !== generation) return null;
   if (c) {
     const tail = c.messages || [];
     const previous = historyPage;
@@ -125,9 +132,14 @@ async function action(v) {
   switch (v.kind) {
     case "select":
       selected = target(v.scope, v.id);
+      prioritizeConversation = true;
       generation++;
       document.documentElement.removeAttribute("data-nav-open");
-      return;
+      return {
+        id: selected.scope === "room" ? "room:" + selected.id : selected.id,
+        room_id: selected.scope === "room" ? selected.id : "",
+        bot_id: selected.bot, loading: true, messages: [], pending: [],
+      };
     case "older-messages": {
       const page = historyPage;
       if (!page?.before || page.choice !== selected) return;

@@ -80,8 +80,7 @@ let state = { bots: [], rooms: [], engines: [], unread: {} },
   showHidden = false,
   detailsOpen = false;
 const workDirs = new Map();
-let refreshing = false,
-  refreshAgain = false,
+let refreshJob,
   refreshTimer,
   toastTimer,
   dialogGeneration = 0,
@@ -141,26 +140,38 @@ function scheduleRefresh() {
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => refresh().catch(showError), 75);
 }
-async function refresh() {
-  if (refreshing) {
-    refreshAgain = true;
+async function refresh(replace = false) {
+  if (refreshJob && !replace) {
+    refreshJob.again = true;
     return;
   }
-  refreshing = true;
+  const job = { again: false };
+  refreshJob = job;
   try {
     do {
-      refreshAgain = false;
-      state = await bridge("State");
+      job.again = false;
+      const next = await bridge("State");
+      if (job !== refreshJob) return;
+      if (!next) continue;
+      state = next;
       render();
       if (!client) voiceUI.onConversation(state).catch(showError);
-    } while (refreshAgain);
+    } while (job.again);
+  } catch (error) {
+    if (job === refreshJob) throw error;
   } finally {
-    refreshing = false;
+    if (job === refreshJob) refreshJob = null;
   }
 }
 async function mutate(payload) {
   const result = await action(payload);
-  await refresh();
+  // A paired client must not wait behind the previous chat's network poll.
+  const switching = !!client && payload.kind === "select";
+  if (switching && result.id !== conversationKey) {
+    state = { ...state, selected: result.bot_id, conversation: result, status: "" };
+    render();
+  }
+  await refresh(switching);
   return result;
 }
 const messageScroll = $("message-scroll");
@@ -294,7 +305,7 @@ function renderHeader() {
   button.setAttribute("aria-label", `${title} · ${label}`);
   $("conversation-avatar").innerHTML = r ? `<span class="avatar">${icon("hash")}</span>` : avatar(b);
   $("conversation-name").textContent = title;
-  const status = waitingForUser(c) || (c.busy ? (c.running > 1 ? `同时处理 ${c.running} 项任务` : r ? "讨论中" : "正在回复") :
+  const status = c.loading ? "加载中…" : waitingForUser(c) || (c.busy ? (c.running > 1 ? `同时处理 ${c.running} 项任务` : r ? "讨论中" : "正在回复") :
     missingCLI ? "未检测到 CLI" : "");
   $("conversation-status").textContent = status;
   $("conversation-status").hidden = !status;
@@ -303,7 +314,7 @@ function renderWelcome() {
   const c = state.conversation,
     b = currentBot(),
     r = currentRoom();
-  const empty = !(c?.messages?.length || c?.pending?.length || c?.busy);
+  const empty = !(c?.loading || c?.messages?.length || c?.pending?.length || c?.busy);
   const emptyState = $("welcome-empty");
   if (c && emptyState.firstChild) emptyState.replaceChildren();
   $("welcome").hidden = !empty;
@@ -441,7 +452,7 @@ function currentTurnAcceptsSteering() {
 function renderComposer() {
   const c = state.conversation,
     b = currentBot(),
-    disabled = !c || c.closed;
+    disabled = !c || c.loading || c.closed;
   const steerable = currentTurnAcceptsSteering();
   $("composer-area").hidden = !c;
   $("draft").disabled = disabled;
@@ -1043,7 +1054,7 @@ $("draft").addEventListener("input", () => {
 });
 async function send(steer = false) {
   const c = state.conversation;
-  if (!c || c.closed || sending.has(c.id)) return;
+  if (!c || c.loading || c.closed || sending.has(c.id)) return;
   const key = c.id,
     text = $("draft").value,
     reply = replyDrafts.get(key),
@@ -1457,8 +1468,7 @@ document.addEventListener("keydown", (e) => {
     else openBot();
   }
 });
-// Load recovery state after registering the invalidation listener. Refreshes
-// are coalesced and serialized so a late response cannot replace newer state.
+// Load recovery state after registering the invalidation listener.
 if (window.mygo) window.mygo.on("desktop:changed", scheduleRefresh);
 (client ? client.then(module => module.startClient(refresh)) : refresh()).catch((err) => {
   render();
