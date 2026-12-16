@@ -24,6 +24,7 @@ func (s *Server) computerRoutes(mux *http.ServeMux) {
 		result(w, s.h.Host.Status(), err)
 	})
 	mux.HandleFunc("POST /v1/computer-host/stop", func(w http.ResponseWriter, r *http.Request) {
+		s.revokePhoneControl("")
 		s.h.Host.Stop()
 		result(w, s.h.Host.Status(), nil)
 	})

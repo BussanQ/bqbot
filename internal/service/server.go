@@ -188,6 +188,7 @@ func (s *Server) handler() http.Handler {
 		err := s.h.DeleteBot(b.ID)
 		if err == nil {
 			s.revokeWorkspaceViews(b.ID)
+			s.revokePhoneControl(b.ID)
 		}
 		result(w, struct{}{}, err)
 	}))

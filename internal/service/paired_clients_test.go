@@ -86,6 +86,7 @@ func TestPairedClientsShareWorkspace(t *testing.T) {
 		}
 	}
 	call("GET", "/api/partner-config?bot="+other.ID, nil, 401)
+	call("GET", "/api/computers", nil, 401)
 	pair(false)
 	dir := call("GET", "/api/directory", nil, 200).Body.String()
 	if strings.Contains(dir, thread.ID) {
@@ -99,6 +100,43 @@ func TestPairedClientsShareWorkspace(t *testing.T) {
 	call("GET", "/api/providers", nil, 200)
 	call("POST", "/api/messages?scope=thread&id="+allowed.ID+"&bot="+allowed.ID, map[string]string{"text": "shared history"}, 200)
 	pair(true)
+	computer := store.ComputerConfig{BotID: other.ID, Provider: "workspace", Enabled: true, URL: "https://private.invalid/mcp", TokenEnv: "PRIVATE_WORKSPACE"}
+	if err := server.h.Store.SaveComputer(computer); err != nil {
+		t.Fatal(err)
+	}
+	overview := call("GET", "/api/computers", nil, 200).Body.String()
+	for _, want := range []string{other.ID, `"provider":"workspace"`, `"enabled":true`, `"permissions"`} {
+		if !strings.Contains(overview, want) {
+			t.Fatalf("missing %q from computer overview", want)
+		}
+	}
+	for _, private := range []string{computer.URL, computer.TokenEnv, "host_consent", "error"} {
+		if strings.Contains(overview, private) {
+			t.Fatal("computer overview exposed private configuration")
+		}
+	}
+	call("POST", "/api/computers", computer, 404)
+	call("POST", "/api/computers/"+other.ID+"/action", nil, 404)
+	// Only the local desktop service can issue a control code. Make the test
+	// workspace deliberately offline so a valid grant cannot perform real input.
+	t.Setenv(computer.TokenEnv, "")
+	server.remoteMu.Lock()
+	server.remote = g
+	server.remoteMu.Unlock()
+	shot := map[string]any{"bot_id": other.ID, "action": map[string]string{"kind": "screenshot"}}
+	call("POST", "/v1/remote/phone-control", map[string]string{"bot_id": other.ID}, 404)
+	call("POST", "/api/computer-action", shot, 403)
+	code, err := api.PhoneControl(other.ID)
+	if err != nil || len(code) != 8 {
+		t.Fatal("desktop could not issue a control code", err)
+	}
+	shot["code"] = code
+	call("POST", "/api/computer-action", shot, 502)
+	delete(shot, "code")
+	if _, err := api.PhoneControl(""); err != nil {
+		t.Fatal(err)
+	}
+	call("POST", "/api/computer-action", shot, 403)
 	var config remote.PartnerConfig
 	configPath := "/api/partner-config?bot=" + other.ID
 	if err := json.Unmarshal(call("GET", configPath, nil, 200).Body.Bytes(), &config); err != nil {

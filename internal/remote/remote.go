@@ -49,6 +49,7 @@ type Gateway struct {
 	closed          bool
 	sessionDir      string
 	sessions        map[string]deviceGrant
+	control         *computerGrant
 }
 type State struct {
 	Enabled         bool     `json:"enabled"`
@@ -114,6 +115,7 @@ func serveGateway(backend Backend, origin string, ln net.Listener, config *tls.C
 func (g *Gateway) Close() error {
 	g.mu.Lock()
 	g.closed = true
+	g.stopComputerLocked()
 	g.expires = time.Time{}
 	g.mu.Unlock()
 	err := g.server.Close()
@@ -129,6 +131,7 @@ func (g *Gateway) Revoke() error {
 		return err
 	}
 	clear(g.sessions)
+	g.stopComputerLocked()
 	g.expires = time.Time{}
 	return nil
 }
@@ -274,6 +277,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, map[string]string{"tailcat": g.tunnel.address})
 		return
 	}
+	if r.URL.Path == "/api/computer-action" && r.Method == http.MethodPost {
+		if !bearer {
+			reject(w, 403)
+			return
+		}
+		g.computerAction(w, r, key)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		g.chatAPI(w, r)
 		return
@@ -294,6 +305,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.sessions = next
+		if g.control != nil && g.control.device == key {
+			g.stopComputerLocked()
+		}
 		g.mu.Unlock()
 		http.SetCookie(w, &http.Cookie{Name: "bqbot_device", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 		respond(w, 200, struct{}{})

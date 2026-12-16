@@ -235,18 +235,22 @@
     </section>
     <dialog id="dialog" aria-labelledby="dialog-title">
       <div class="dialog-header">
-        <h2 id="dialog-title"></h2>
+        <h2 id="dialog-title" tabindex="-1"></h2>
+        <select id="engine-switch" name="engine" form="engine-form" aria-label="选择 Agent" hidden></select>
         <button type="button" class="close-button" id="close-dialog" aria-label="关闭弹窗" title="关闭（Esc）">
           <span data-icon="close"></span>
         </button>
       </div>
       <div class="dialog-shell">
         <nav id="settings-nav" aria-label="设置分类" hidden>
-          <button type="button" data-engine-home><span data-icon="settings"></span>Agent 引擎</button>
+          <div class="settings-title"><span class="brand-mark" aria-hidden="true"></span>设置</div>
+          <button type="button" data-engine-home><span data-icon="sliders"></span>Agent 引擎</button>
           <button type="button" data-routing><span data-icon="route"></span>群聊路由</button>
+          <hr>
           <button type="button" data-tools-home><span data-icon="tool"></span>工具与自动化</button>
           <button type="button" data-computer-home><span data-icon="monitor"></span>伙伴的电脑</button>
           <button type="button" data-voice-home><span data-icon="mic"></span>语音与通话</button>
+          <hr>
           <button type="button" data-team-home><span data-icon="users"></span>团队与分享</button>
           <button type="button" data-remote-home><span data-icon="phone"></span>远程访问</button>
           <button type="button" data-update><span data-icon="refresh"></span>检查更新</button>

@@ -13,6 +13,7 @@ function setup(items = [], status = {}) {
   let html = "", submit;
   globalThis.document = { getElementById: () => root };
   const ui = createComputerUI({
+    icon: () => "",
     bridge: async (_, input) => {
       calls.push(input);
       if (input.kind === "computers") return items;
@@ -87,10 +88,23 @@ test("host status never requests permissions and restart stops before starting",
   await env.ui.home();
   await env.click("[data-host]");
   assert.equal(env.calls.some((v) => v.kind === "host-permissions"), false);
+  assert.match(env.html, /data-host-action="restart"/);
+  assert.match(env.html, /data-host-action="stop"/);
+  assert.doesNotMatch(env.html, /data-host-action="permissions"/);
   await env.click("[data-host-action]", { hostAction: "restart" });
   assert.deepEqual(env.calls.slice(-3).map((v) => v.kind), ["host-stop", "host-start", "host-status"]);
   await env.click("[data-permission]", { permission: "screen_recording" });
   assert.deepEqual(env.calls.at(-1), { kind: "host-settings", permission: "screen_recording" });
+});
+
+test("missing permissions are shown next to their settings and disable startup", async () => {
+  const env = setup([], { available: true, permissions: { supported: true, accessibility: true, screen_recording: false } });
+  await env.ui.home();
+  await env.click("[data-host]");
+  assert.match(env.html, /已授权<\/span>\s*<button[^>]*data-permission="accessibility"/);
+  assert.match(env.html, /未授权<\/span>\s*<button[^>]*data-permission="screen_recording"/);
+  assert.match(env.html, /data-host-action="start" disabled/);
+  assert.doesNotMatch(env.html, /data-host-action="stop"/);
   await env.click("[data-host-action]", { hostAction: "permissions" });
   assert.deepEqual(env.calls.slice(-2).map((v) => v.kind), ["host-permissions", "host-status"]);
 });
@@ -164,4 +178,19 @@ test("an unconfirmed submission shows site validation and the observed page", ()
   assert.match(output.textContent, /未确认/);
   assert.match(output.textContent, /请输入订单编号/);
   assert.match(output.textContent, /example\.test\/form/);
+});
+
+test("paired computer overview only offers opening enabled computers on mobile", async () => {
+  const { computerOverview } = await import("../web/computer.js");
+  const bots = [{ id: "a", name: "<bot>" }, { id: "b", name: "B" }, { id: "c", name: "C" }];
+  const view = { running: true, permissions: { supported: true, accessibility: true }, assignments: [
+    { bot_id: "a", provider: "host", enabled: true },
+    { bot_id: "b", provider: "workspace", managed: true, enabled: false },
+  ] };
+  const render = mobile => computerOverview(bots, view, () => "", mobile);
+  assert.doesNotMatch(render(false), /data-phone-open/);
+  const html = render(true);
+  assert.match(html, /data-phone-open="a"/);
+  assert.doesNotMatch(html, /data-phone-open="[bc]"|data-config|data-permission|<bot>/);
+  for (const label of ["已授权", "未授权", "尚未配置", "本机 Docker 工作区", "已关闭", "本机桌面"]) assert.ok(html.includes(label));
 });

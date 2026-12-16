@@ -81,16 +81,17 @@ export function bindProviderSettings(root, form, state, {legacy, fromPicker, upd
     const label = current?.name || (hasLegacy ? "原有配置" : "尚未配置");
     const currentModel = current?.model || legacy?.models?.[0] || "";
     root.innerHTML = `<fieldset class="provider-fields" aria-label="bqbot 模型提供商">
-      <div class="provider-current"><span class="provider-mark" aria-hidden="true">${icon("settings")}</span>
-        <div><small>当前连接</small><strong>${esc(label)}</strong>${currentModel ? `<span>${esc(currentModel)}</span>` : ""}</div>
+      <div class="provider-current"><span class="provider-mark" aria-hidden="true">${icon("bot")}</span>
+        <div><small>当前连接</small><div class="provider-summary"><strong>${esc(label)}</strong>${currentModel ? `<span title="${esc(currentModel)}">${esc(currentModel)}</span>` : ""}</div></div>
         ${current ? '<button type="button" class="provider-link" data-fallback>使用原有配置</button>' : ""}</div>
-      ${profiles.length ? `<label class="form-field"><span>已保存的连接</span><select name="connection">${options([["","添加新连接"], ...profiles.map(p => [p.id,p.name+" · "+p.model])])}</select></label>` : ""}
+      ${profiles.length ? `<div class="provider-saved"><label class="form-field"><span>已保存的连接</span><select name="connection">${options([["","添加新连接"], ...profiles.map(p => [p.id,p.name+" · "+p.model])])}</select></label>
+        ${edit ? `<button type="button" class="secondary" data-new-connection>${icon("plus")}新建连接</button>` : ""}</div>` : ""}
       <div class="provider-pair"><label class="form-field"><span>提供商</span><select name="preset">${options(providerPresets.map(p => [p.id,p.name]))}</select></label>
       <label class="form-field"><span>连接名称</span><input name="connection_name" maxlength="160" required></label></div>
-      <label class="form-field"><span>API 密钥</span><span class="provider-password"><input name="provider_key" type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" maxlength="8192" aria-describedby="provider-key-hint"><button type="button" data-eye aria-pressed="false" aria-label="显示输入的密钥">显示</button></span></label>
-      <div class="provider-key-note"><small id="provider-key-hint"></small>${edit?.has_key ? '<label><input type="checkbox" name="clear_key"> 改为免密连接</label>' : ""}</div>
+      <div><label class="form-field"><span>API 密钥</span><span class="provider-password"><input name="provider_key" type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" maxlength="8192" aria-describedby="provider-key-hint" placeholder="${edit?.has_key ? "留空沿用已保存的密钥" : "输入 API 密钥"}"><button type="button" data-eye aria-pressed="false" aria-label="显示输入的密钥" title="显示密钥">${icon("eye")}</button></span></label>
+      <div class="provider-key-note"><small>${icon("lock")}<span id="provider-key-hint"></span></small>${edit?.has_key ? '<label><input type="checkbox" name="clear_key"> 改为免密连接</label>' : ""}</div></div>
       <div class="provider-model"><label class="form-field"><span>模型</span><input name="model" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="provider-models" autocomplete="off" spellcheck="false" placeholder="搜索候选模型或输入模型 ID" maxlength="256" required></label><div role="listbox" aria-label="候选模型" id="provider-models" hidden></div></div>
-      <details class="provider-interface"><summary>接口设置</summary><div>
+      <details class="provider-interface"><summary>${icon("sliders")}接口设置<span data-protocol-name></span>${icon("chevron")}</summary><div>
         <label class="form-field"><span>API 协议</span><select name="protocol">${options(protocols)}</select></label>
         <label class="form-field"><span>API 基础地址</span><input name="base_url" type="url" spellcheck="false" autocomplete="off" placeholder="https://…" required></label></div></details>
       <p class="form-error provider-error" role="alert" hidden></p>
@@ -105,14 +106,16 @@ export function bindProviderSettings(root, form, state, {legacy, fromPicker, upd
     const notifyError = msg => { error.textContent = msg; error.hidden = false; };
     const reveal = visible => {
       key.type = visible ? "text" : "password";
-      eye.textContent = visible ? "隐藏" : "显示";
+      eye.innerHTML = icon(visible ? "eyeOff" : "eye");
+      eye.title = visible ? "隐藏密钥" : "显示密钥";
       eye.setAttribute("aria-label",visible ? "隐藏输入的密钥" : "显示输入的密钥");
       eye.setAttribute("aria-pressed",String(visible));
     };
     const hint = () => {
+      root.querySelector("[data-protocol-name]").textContent = field("protocol").selectedOptions[0]?.textContent || "";
       const same = edit?.base_url === cleanURL(field("base_url").value) && edit.protocol === field("protocol").value && edit.preset === field("preset").value;
       root.querySelector("#provider-key-hint").textContent = edit?.has_key
-        ? (field("clear_key").checked ? "保存后移除此连接的密钥。" : same ? "已加密保存。留空沿用，输入新密钥可替换。" : "接口已更改，请输入新密钥或选择免密连接。")
+        ? (field("clear_key").checked ? "保存后移除此连接的密钥。" : same ? "密钥已加密保存，输入新密钥可替换。" : "接口已更改，请输入新密钥或选择免密连接。")
         : "密钥加密保存在 bqbot 数据目录。免密服务可留空。";
     };
     async function change(payload) {
@@ -138,6 +141,8 @@ export function bindProviderSettings(root, form, state, {legacy, fromPicker, upd
     if (field("connection")) {
       field("connection").value = edit?.id || "";
       field("connection").onchange = () => render(field("connection").value);
+      const add = root.querySelector("[data-new-connection]");
+      if (add) add.onclick = () => { render(""); field("preset").focus(); };
     }
     field("preset").value = preset.id;
     field("connection_name").value = edit?.name || preset.name;

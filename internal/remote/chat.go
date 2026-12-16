@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bqbot/internal/computer"
 	"bqbot/internal/driver"
 	"bqbot/internal/harness"
 	"bqbot/internal/store"
@@ -37,6 +38,8 @@ type PartnerConfig struct {
 type chatBackend interface {
 	Backend
 	PartnerConfig(string) (PartnerConfig, error)
+	Computers() ([]store.ComputerConfig, error)
+	HostStatus() (computer.HostStatus, error)
 	SavePartnerConfig(string, string, PartnerProfile) error
 	Rooms() ([]store.Room, error)
 	SaveRoom(store.Room) error
@@ -47,6 +50,50 @@ type chatBackend interface {
 	ConversationSnapshot(string, bool) (harness.Update, error)
 	Providers() (store.ProviderState, error)
 	UpdateProvider(store.ProviderChange) (store.ProviderState, error)
+}
+
+// Only return assignment and readiness information. Connection addresses,
+// environment variable names and local driver errors stay on the desktop.
+type computerAssignment struct {
+	BotID    string `json:"bot_id"`
+	Provider string `json:"provider"`
+	Managed  bool   `json:"managed"`
+	Enabled  bool   `json:"enabled"`
+}
+
+type computerOverview struct {
+	Assignments []computerAssignment      `json:"assignments"`
+	Available   bool                      `json:"available"`
+	Running     bool                      `json:"running"`
+	Permissions computer.PermissionStatus `json:"permissions"`
+}
+
+func readComputers(b chatBackend) (computerOverview, error) {
+	var view computerOverview
+	bots, err := b.Bots()
+	if err != nil {
+		return view, err
+	}
+	configs, err := b.Computers()
+	if err != nil {
+		return view, err
+	}
+	host, err := b.HostStatus()
+	if err != nil {
+		return view, err
+	}
+	view.Available, view.Running, view.Permissions = host.Available, host.Running, host.Permissions
+	view.Assignments = make([]computerAssignment, 0, len(configs))
+	for _, c := range configs {
+		if !slices.ContainsFunc(bots, func(bot store.Bot) bool { return bot.ID == c.BotID }) {
+			continue
+		}
+		view.Assignments = append(view.Assignments, computerAssignment{
+			BotID: c.BotID, Provider: c.Provider, Managed: c.Managed,
+			Enabled: c.Enabled && (c.Provider != "host" || c.HostConsent),
+		})
+	}
+	return view, nil
 }
 
 type chatDirectory struct {
@@ -167,6 +214,12 @@ func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/api/directory":
 		result, err = directory(b)
+	case r.Method == "GET" && r.URL.Path == "/api/computers":
+		result, err = readComputers(b)
+		if err != nil {
+			reject(w, 502)
+			return
+		}
 	case r.URL.Path == "/api/partner-config" && r.Method == "GET":
 		result, err = b.PartnerConfig(r.URL.Query().Get("bot"))
 	case r.URL.Path == "/api/partner-config" && r.Method == "POST":

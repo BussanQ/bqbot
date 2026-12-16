@@ -164,6 +164,9 @@ func (s *Server) saveComputer(ctx context.Context, cfg store.ComputerConfig) err
 		return err
 	}
 	old, _ := s.h.Store.Computer(cfg.BotID)
+	if old != cfg {
+		s.revokePhoneControl(cfg.BotID)
+	}
 	if cfg.Managed && cfg.Enabled {
 		if err := computer.StartLocalWorkspace(ctx, s.h.Store, cfg.BotID); err != nil {
 			return err

@@ -1,12 +1,14 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 
+	"bqbot/internal/computer"
 	"bqbot/internal/harness"
 	"bqbot/internal/remote"
 	"bqbot/internal/store"
@@ -61,7 +63,66 @@ func (b remoteBackend) SavePartnerConfig(id, revision string, p remote.PartnerPr
 	})
 }
 
+// ControlComputer checks that the grant still describes this exact desktop.
+func (b remoteBackend) ControlComputer(ctx context.Context, granted store.ComputerConfig, a computer.Action) (computer.Result, error) {
+	h := b.server.h
+	if _, err := h.Bot(granted.BotID); err != nil {
+		return computer.Result{}, err
+	}
+	cfg, err := h.Store.Computer(granted.BotID)
+	if err != nil || cfg != granted {
+		return computer.Result{}, errors.New("电脑配置已更改")
+	}
+	return computer.ExecuteWithStore(ctx, cfg, a, h.Host, h.Store)
+}
+
+func (s *Server) revokePhoneControl(bot string) {
+	s.remoteMu.Lock()
+	defer s.remoteMu.Unlock()
+	if s.remote != nil {
+		s.remote.RevokeComputer(bot)
+	}
+}
+
+// PhoneControl issues a desktop-only grant, or revokes it with an empty bot ID.
+func (c *Client) PhoneControl(bot string) (code string, err error) {
+	err = c.do("POST", "/v1/remote/phone-control", map[string]string{"bot_id": bot}, &code)
+	return
+}
+
 func (s *Server) remoteRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /v1/remote/phone-control", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			BotID string `json:"bot_id"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if req.BotID == "" {
+			s.revokePhoneControl("")
+			result(w, "", nil)
+			return
+		}
+		s.computerMu.Lock()
+		defer s.computerMu.Unlock()
+		cfg, err := s.h.Store.Computer(req.BotID)
+		if err != nil || !cfg.Enabled {
+			fail(w, invalid("请先配置并启用这台电脑"))
+			return
+		}
+		if cfg.Provider == "host" && cfg.URL == "" && !s.h.Host.Status().Running {
+			fail(w, invalid("请先在「本机驱动与系统权限」中启动驱动"))
+			return
+		}
+		s.remoteMu.Lock()
+		defer s.remoteMu.Unlock()
+		if s.remote == nil {
+			fail(w, invalid("请先在设置中开启远程访问"))
+			return
+		}
+		code, err := s.remote.ComputerCode(cfg)
+		result(w, code, err)
+	})
 	mux.HandleFunc("GET /v1/remote", func(w http.ResponseWriter, r *http.Request) {
 		s.remoteMu.Lock()
 		defer s.remoteMu.Unlock()

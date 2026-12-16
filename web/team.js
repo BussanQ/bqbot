@@ -5,7 +5,7 @@ export function createTeamUI({ bridge, openDialog, field, dialogActions, notify,
   const body = () => document.getElementById("dialog-body");
   async function home() {
     const presets = await call("presets");
-    openDialog("团队与分享", `<p class="form-help">导入会新建伙伴，自动任务保持暂停。</p><div class="tool-buttons"><button type="button" class="secondary" data-team-import>导入 Markdown</button><button type="button" class="secondary" data-team-export>导出团队或部门</button></div><h3>预设团队</h3>${presets.map((p, i) => `<button type="button" class="secondary" data-team-preset="${i}">${esc(p.name)}</button>`).join("")}`);
+    openDialog("团队与分享", `<p class="form-help">导入会新建伙伴，自动任务保持暂停。</p><div class="tool-buttons"><button type="button" class="secondary" data-team-import>导入 Markdown</button><button type="button" class="secondary" data-team-export>导出团队或部门</button></div><h3>预设团队</h3><div class="tool-buttons">${presets.map((p, i) => `<button type="button" class="secondary" data-team-preset="${i}">${esc(p.name)}</button>`).join("")}</div>`);
     body().onclick = run(async (event) => {
       if (event.target.closest("[data-team-import]")) return importTeam();
       if (event.target.closest("[data-team-export]")) return exportTeam();

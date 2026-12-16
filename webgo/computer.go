@@ -41,6 +41,8 @@ func (d *Desktop) Computer(r ComputerAction) (json.RawMessage, error) {
 	var v any
 	var e error
 	switch r.Kind {
+	case "phone-control":
+		v, e = api.PhoneControl(r.BotID)
 	case "host-status":
 		v, e = api.HostStatus()
 	case "host-start":

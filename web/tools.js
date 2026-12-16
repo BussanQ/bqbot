@@ -1,7 +1,7 @@
 import { escapeHTML as esc } from "./markdown.js";
 
 // All operations cross the closed Go bridge; the page never receives service credentials.
-export function createToolsUI({ bridge, openDialog, field, dialogActions, getBots, notify, run }) {
+export function createToolsUI({ icon, bridge, openDialog, field, dialogActions, getBots, notify, run }) {
   const call = (kind, extra = {}) => bridge("Tools", { kind, ...extra });
   const body = () => document.getElementById("dialog-body");
   const button = (id, label, danger = false) => `<button type="button" class="${danger ? "danger" : "secondary"}" data-tools="${id}">${label}</button>`;
@@ -19,7 +19,16 @@ export function createToolsUI({ bridge, openDialog, field, dialogActions, getBot
   const enabled = (value) => `<label class="check-label"><input type="checkbox" name="enabled" ${value ? "checked" : ""}>启用</label>`;
 
   async function home() {
-    openDialog("工具与自动化", `<div class="tool-sections"><div class="tool-section"><h3>MCP 工具服务器</h3><p class="form-help">连接本地命令或远程服务，为伙伴添加工具。</p>${button("mcp", "管理 MCP 服务器")}</div><div class="tool-section"><h3>连接应用</h3><p class="form-help">通过 Composio 授权应用，密钥保存在系统钥匙串。</p>${button("composio", "配置 Composio")}</div><div class="tool-section"><h3>日程与 Webhook</h3><p class="form-help">按时间或外部请求运行任务，查看每次运行的结果。</p>${button("routines", "管理自动化")}</div></div>`);
+    const section = (symbol, title, help, id, label) => `<div class="tool-section">
+      <span class="setting-symbol">${icon(symbol)}</span>
+      <div><h3>${title}</h3><p class="form-help">${help}</p></div>
+      ${button(id, label)}
+    </div>`;
+    openDialog("工具与自动化", `<div class="tool-sections">
+      ${section("code", "MCP 工具服务器", "连接本地命令或远程服务，为伙伴添加工具。", "mcp", "管理 MCP 服务器")}
+      ${section("grid", "连接应用", "通过 Composio 授权应用，密钥保存在系统钥匙串。", "composio", "配置 Composio")}
+      ${section("route", "日程与 Webhook", "按时间或外部请求运行任务，查看每次运行的结果。", "routines", "管理自动化")}
+    </div>`);
     listen({ mcp: servers, composio, routines });
   }
 

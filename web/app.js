@@ -9,7 +9,7 @@ import { createToolsUI } from "./tools.js";
 import { createRemoteUI } from "./remote.js";
 import { createTeamUI } from "./team.js";
 import { createVoiceUI } from "./voice.js";
-import { createComputerUI } from "./computer.js";
+import { computerOverview, createComputerUI, openPhoneComputer } from "./computer.js";
 import { agentName, bindChatFields, canSteer, chatFields, hasTools, renderAgentDirectory } from "./agents.js";
 
 const paths = {
@@ -27,6 +27,9 @@ const paths = {
   panel:
     "M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1M15 3v18",
   chevron: "m8 10 4 4 4-4",
+  sliders: "M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m7 10a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0",
+  eye: "M2 12Q12-4 22 12 12 28 2 12ZM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0",
+  eyeOff: "m3 3 18 18M9 5a9 9 0 0 1 3-.5q5 0 10 7.5l-3 4M6 7l-4 5q6 10 15 6m-8-8a3 3 0 0 0 4 4",
   up: "M12 19V5m-6 6 6-6 6 6",
   down: "M12 5v14m-6-6 6 6 6-6",
   stop: "M6 6h12v12H6z",
@@ -119,6 +122,8 @@ const time = (at) =>
       })
     : "";
 function notify(text) {
+  const target = $("dialog").open ? $("dialog") : document.body;
+  if ($("toast").parentElement !== target) target.append($("toast"));
   $("toast").textContent = text;
   $("toast").hidden = false;
   clearTimeout(toastTimer);
@@ -593,6 +598,9 @@ function openDialog(title, body, onSubmit) {
   syncAgentFields = null;
   $("dialog-body").onclick = null;
   $("dialog-title").textContent = title;
+  $("engine-switch").onchange = null;
+  $("engine-switch").replaceChildren();
+  $("engine-switch").hidden = true;
   $("dialog-error").hidden = true;
   $("dialog-body").innerHTML = body;
   $("dialog-body").parentElement.scrollTop = 0;
@@ -618,7 +626,8 @@ function openDialog(title, body, onSubmit) {
       }
     };
   requestAnimationFrame(() =>
-    form?.isConnected && !form.hasAttribute("data-type-form") && form.querySelector("input,textarea,select")?.focus(),
+    form?.isConnected && !form.hasAttribute("data-type-form") && $("settings-nav").hidden &&
+      !form.querySelector("#paired-providers, .provider-editor") && form.querySelector("input,textarea,select")?.focus(),
   );
 }
 const dialogActions = (label) =>
@@ -729,25 +738,78 @@ function openRoom(r) {
     if (event.target.name === "members") updateLead(form.elements.lead_id.value);
   };
 }
-async function openSettings(preferred, fromPicker = false) {
-  if (client) {
-    const providers = await action({kind:"providers"});
-    openDialog("模型提供商", '<form><div id="paired-providers"></div></form>');
-    const root = $("paired-providers");
-    bindProviderSettings(root,root.closest("form"),providers,{icon,update: provider => mutate({kind:"update-provider",provider})});
-    return;
+function openPairedSettings() {
+  openDialog("设置", `<form><div id="paired-providers"></div></form>
+    <section id="paired-computers" hidden></section>`);
+  const nav = $("settings-nav");
+  nav.innerHTML = `<button type="button" data-page="providers">${icon("sliders")}模型提供商</button>
+    <button type="button" data-page="computers">${icon("monitor")}伙伴的电脑</button>`;
+  nav.hidden = false;
+  const providers = $("paired-providers"), computers = $("paired-computers");
+  const form = providers.closest("form");
+  const generation = dialogGeneration;
+  let stopControl;
+  $("dialog").addEventListener("close", () => stopControl?.(), {once: true});
+  async function load(panel) {
+    const isComputer = panel === computers;
+    panel.innerHTML = '<p class="form-help" role="status">正在读取设置…</p>';
+    const loading = panel.firstElementChild;
+    try {
+      const result = await action({ kind: isComputer ? "computer-overview" : "providers" });
+      if (!loading.isConnected || generation !== dialogGeneration || !$("dialog").open) return;
+      if (isComputer) {
+        panel.innerHTML = computerOverview(state.bots, result, icon, document.documentElement.dataset.client === "mobile");
+      } else {
+        bindProviderSettings(providers, form, result, {
+          icon, update: provider => mutate({ kind: "update-provider", provider }),
+        });
+      }
+    } catch (error) {
+      if (!loading.isConnected || generation !== dialogGeneration) return;
+      loading.textContent = isComputer && error.status === 404
+        ? "请更新并重启电脑上的 bqbot，再查看伙伴的电脑。" : error.message;
+      loading.insertAdjacentHTML("afterend", '<button type="button" class="secondary" data-retry>重试</button>');
+    }
   }
+  function select(button) {
+    if (button.getAttribute("aria-current") === "page") return;
+    for (const item of nav.children) item.setAttribute("aria-current", item === button ? "page" : "false");
+    stopControl?.();
+    stopControl = null;
+    form.hidden = button.dataset.page !== "providers";
+    computers.hidden = !form.hidden;
+    $("dialog-body").parentElement.scrollTop = 0;
+    if (!computers.hidden) load(computers);
+    else if (!providers.childElementCount) load(providers);
+  }
+  nav.onclick = (event) => {
+    const button = event.target.closest("button");
+    if (button) select(button);
+  };
+  $("dialog-body").onclick = (event) => {
+    const open = event.target.closest("[data-phone-open]");
+    if (open) {
+      const bot = botByID(open.dataset.phoneOpen);
+      if (!bot) return notify("这位伙伴已删除，请刷新列表。");
+      const back = () => { stopControl?.(); stopControl = null; load(computers); };
+      stopControl = openPhoneComputer(computers, bot, (actionData, code) =>
+        action({kind: "phone-control", id: bot.id, action: actionData, code}), back, icon);
+      $("dialog-body").parentElement.scrollTop = 0;
+    }
+    if (event.target.closest("[data-refresh-computers], [data-retry]")) load(form.hidden ? computers : providers);
+  };
+  select(nav.firstElementChild);
+}
+async function openSettings(preferred, fromPicker = false) {
+  if (client) return openPairedSettings();
   const generation = dialogGeneration;
   const settings = await action({ kind: "settings" });
   if (generation !== dialogGeneration) return;
   const engines = (state.engines?.length ? state.engines.map(e => e.name) : ["bqbot", "claude", "codex", "pi", "grok", "openai"]).filter(name => name !== "echo");
   let selected = preferred || (engines.includes("bqbot") ? "bqbot" : engines[0]);
-  const select = !preferred && engines.length ? field("选择 Agent", "engine", selected, {
-    select: engines.map((id) => [id, agentName(id)]),
-  }) : "";
   openDialog(
     preferred === "bqbot" ? "bqbot 模型提供商" : preferred ? `配置 ${agentName(preferred)}` : "引擎设置",
-    `<form>${select}<div id="engine-settings"></div>
+    `<form id="engine-form"><div id="engine-settings"></div>
       <div data-engine-actions>${fromPicker ? '<div class="dialog-actions"><button type="button" class="secondary" data-back-agents>返回列表</button><button type="submit" class="primary">保存并重新检测</button></div>' : selected ? dialogActions(preferred ? "保存并重新检测" : "保存设置") : ""}</div></form>`,
     async () => {
       keep();
@@ -758,10 +820,18 @@ async function openSettings(preferred, fromPicker = false) {
     },
   );
   $("settings-nav").hidden = !!preferred;
-  for (const button of $("settings-nav").children) {
+  for (const button of $("settings-nav").querySelectorAll("button")) {
     button.setAttribute("aria-current", button.hasAttribute("data-engine-home") ? "page" : "false");
   }
-  const form = $("dialog-body").querySelector("form");
+  const form = $("engine-form");
+  const select = $("engine-switch");
+  if (!preferred && engines.length) {
+    for (const id of engines) select.add(new Option(agentName(id), id));
+    select.value = selected;
+    select.disabled = false;
+    select.hidden = false;
+    $("dialog-title").focus({ preventScroll: true });
+  }
   const saveLegacy = form.onsubmit;
   const keep = () => {
     if (!selected || selected === "bqbot") return;
@@ -804,9 +874,9 @@ async function openSettings(preferred, fromPicker = false) {
     $("engine-settings").innerHTML = connection +
       field("模型列表（逗号或换行分隔）", "models", (s.models || []).join("\n"), { textarea: true });
   };
-  if (form.elements.engine) form.elements.engine.onchange = () => {
+  if (!select.hidden) select.onchange = () => {
     keep();
-    selected = form.elements.engine.value;
+    selected = select.value;
     load();
   };
   load();
@@ -1160,8 +1230,8 @@ $("details").onclick = () => {
   renderInspector();
   if (detailsOpen) $("inspector").querySelector("[data-hide-details]")?.focus({ preventScroll: true });
 };
-const toolsUI = createToolsUI({ bridge, openDialog, field, dialogActions, getBots: () => state.bots || [], notify, run });
-const remoteUI = createRemoteUI({ bridge, openDialog, field, dialogActions, notify, run });
+const toolsUI = createToolsUI({ icon, bridge, openDialog, field, dialogActions, getBots: () => state.bots || [], notify, run });
+const remoteUI = createRemoteUI({ icon, bridge, openDialog, field, dialogActions, notify, run });
 const teamUI = createTeamUI({ bridge, openDialog, field, dialogActions, notify, run, refresh, getRooms: () => state.rooms || [] });
 const voiceUI = createVoiceUI({
   bridge, openDialog, field, dialogActions, notify, run,
@@ -1178,7 +1248,7 @@ const voiceUI = createVoiceUI({
     renderComposer();
   },
 });
-const computerUI = createComputerUI({ bridge, openDialog, field, dialogActions, getBots: () => state.bots || [], getConversation: () => state.conversation, notify, run });
+const computerUI = createComputerUI({ icon, bridge, openDialog, field, dialogActions, getBots: () => state.bots || [], getConversation: () => state.conversation, notify, run });
 window.addEventListener("pagehide", () => { voiceUI.shutdown(); computerUI.shutdown(); });
 $("computer-panel").onclick = run(() => computerUI.openFor(currentRoom() ? "" : currentBot()?.id));
 $("dictate").onclick = run(() => voiceUI.dictate());
@@ -1199,6 +1269,7 @@ $("show-hidden").onclick = run(async () => {
 $("close-dialog").onclick = () => $("dialog").close();
 $("dialog").addEventListener("close", () => {
   if (!$("dialog").open) {
+    if ($("toast").parentElement === $("dialog")) document.body.append($("toast"));
     const providerKey = $("dialog-body").querySelector('[name="provider_key"]');
     if (providerKey) providerKey.value = "";
     computerUI.shutdown();
@@ -1227,7 +1298,7 @@ $("settings-nav").onclick = run(async (e) => {
     computerUI.shutdown();
     await pages[key]();
     if (key !== "update") {
-      for (const item of nav.children) item.setAttribute("aria-current", item === button ? "page" : "false");
+      for (const item of nav.querySelectorAll("button")) item.setAttribute("aria-current", item === button ? "page" : "false");
     }
   } finally {
     nav.inert = false;

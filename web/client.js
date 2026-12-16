@@ -179,6 +179,11 @@ async function action(v) {
       return;
     case "providers":
       return request("/api/providers");
+    case "phone-control":
+      if (!native) throw Error("请使用已配对的手机 App");
+      return request("/api/computer-action", {bot_id: v.id, action: v.action, code: v.code});
+    case "computer-overview":
+      return request("/api/computers");
     case "update-provider":
       return request("/api/providers", v.provider);
   }

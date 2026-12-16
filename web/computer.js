@@ -19,8 +19,124 @@ function computerTypeLabel(config) {
   return computerTypes[computerType(config)] || config.provider;
 }
 
+// Only the native app can request a separately authorized control session.
+export function computerOverview(bots, state, icon, mobile) {
+  const status = (on, label) => `<span class="setting-status ${on ? "enabled" : ""}">${label}</span>`;
+  const permission = (title, allowed) => `<div class="tool-item"><strong>${title}</strong>
+    ${status(allowed, allowed ? "已授权" : "未授权")}</div>`;
+  const rows = bots.map(bot => {
+    const c = state.assignments.find(item => item.bot_id === bot.id);
+    return `<div class="tool-item"><div><strong>${esc(bot.name)}</strong>
+      ${c ? `<p class="form-help">${esc(computerTypeLabel(c))}</p>` : ""}</div>
+      ${status(c?.enabled, !c ? "尚未配置" : c.enabled ? "已启用" : "已关闭")}
+      ${mobile && c?.enabled ? `<button type="button" class="secondary" data-phone-open="${esc(bot.id)}">打开电脑</button>` : ""}</div>`;
+  });
+  const p = state.permissions;
+  return `<div class="setting-banner"><span class="setting-symbol">${icon("monitor")}</span>
+      <div><strong>本机驱动</strong>${status(state.running, state.running ? "运行中" : state.available ? "已停止" : "不可用")}</div>
+      <button type="button" class="secondary" data-refresh-computers>${icon("refresh")}刷新</button></div>
+    ${p?.supported ? `<h3>系统权限</h3><div class="tool-list">
+      ${permission("辅助功能", p.accessibility)}${permission("屏幕录制", p.screen_recording)}</div>` : ""}
+    <h3>桌面分配</h3><div class="tool-list">${rows.join("") || '<p class="form-help">还没有伙伴。</p>'}</div>
+    <p class="form-help">如需修改分配、启动驱动或授权，请在电脑上打开「设置 → 伙伴的电脑」。</p>`;
+}
+
+// Keep the last frame and all input scoped to the currently visible phone panel.
+export function openPhoneComputer(panel, bot, send, back, icon) {
+  panel.innerHTML = `<div class="phone-toolbar">
+    <button type="button" class="secondary" data-back>返回</button><strong></strong>
+    <button type="button" class="secondary" data-refresh>${icon("refresh")}刷新</button></div>
+    <p class="form-help" role="status">正在连接电脑…</p>
+    <form data-unlock hidden><p class="form-help">在电脑的「设置 → 伙伴的电脑」中，点击这位伙伴旁的「手机控制」，生成 8 位授权码。</p>
+      <label class="form-field"><span>手机控制码</span><input name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" required></label>
+      <button type="submit" class="primary">连接电脑</button></form>
+    <div data-controls hidden>
+      <div class="phone-frame"><img alt="电脑画面，轻点以点击" draggable="false"></div>
+      <div class="phone-keys"><button type="button" data-zoom>放大</button>
+        <button type="button" data-scroll="up">上滚</button><button type="button" data-scroll="down">下滚</button>
+        <button type="button" data-key="Return">Enter</button><button type="button" data-key="Escape">Esc</button>
+        <button type="button" data-key="BackSpace">退格</button></div>
+      <form data-input><input aria-label="发送到电脑的文字" name="text" placeholder="输入到电脑" required autocomplete="off" autocapitalize="off"><button type="submit" class="primary">输入</button></form>
+    </div>`;
+  const find = selector => panel.querySelector(selector);
+  find("strong").textContent = bot.name;
+  const unlock = find("[data-unlock]"), controls = find("[data-controls]"), input = find("[data-input]");
+  const image = find("img"), status = find("[role=status]");
+  let timer, frame, version = 0, sending = false, closed = false;
+  const alive = () => !closed && image.isConnected && !panel.hidden && panel.closest("dialog")?.open;
+  const clear = () => {
+    clearTimeout(timer);
+    image.removeAttribute("src");
+    frame = null;
+    controls.hidden = true;
+    unlock.reset();
+    input.reset();
+  };
+  const refresh = async (action, code) => {
+    if (!alive() || document.hidden || sending) return;
+    // Input takes priority over an in-flight screenshot. Discard older frames.
+    const current = ++version;
+    clearTimeout(timer);
+    sending = !!(action || code);
+    if (sending) status.textContent = action ? "正在执行操作…" : "正在验证授权码…";
+    try {
+      if (action) {
+        await send(action);
+        if (!alive() || current !== version || document.hidden) return;
+        sending = false;
+        if (action.kind === "type" && input.elements.text.value === action.text) input.reset();
+      }
+      const next = await send({kind: "screenshot"}, code);
+      if (!alive() || current !== version || document.hidden) return;
+      if (!next.image || !["image/png","image/jpeg"].includes(next.image.mime)) throw Error("未收到电脑画面");
+      frame = next;
+      image.src = `data:${next.image.mime};base64,${next.image.data}`;
+      controls.hidden = false;
+      unlock.hidden = true;
+      unlock.reset();
+      status.textContent = "轻点画面操作电脑，画面每 3 秒刷新。";
+      timer = setTimeout(() => refresh(), 3000);
+    } catch (error) {
+      if (!alive() || current !== version) return;
+      clear();
+      unlock.hidden = error.status !== 403;
+      status.textContent = error.status === 403 && !code ? "需要电脑端授权" : error.message;
+    } finally {
+      if (current === version) sending = false;
+    }
+  };
+  find("[data-back]").onclick = back;
+  find("[data-refresh]").onclick = () => refresh();
+  unlock.onsubmit = e => { e.preventDefault(); refresh(null, unlock.elements.code.value); };
+  input.onsubmit = e => { e.preventDefault(); refresh({kind: "type", text: input.elements.text.value}); };
+  controls.onclick = e => {
+    if (!frame) return;
+    const {width, height} = frame;
+    const {key, scroll, zoom} = e.target.dataset;
+    if (zoom !== undefined) {
+      e.target.textContent = image.classList.toggle("zoomed") ? "缩小" : "放大";
+    } else if (key) refresh({kind: "key", key});
+    else if (scroll) refresh({kind: "scroll", direction: scroll, x: Math.floor(width/2), y: Math.floor(height/2)});
+    else if (e.target === image) {
+      const point = desktopPoint(image.getBoundingClientRect(), width, height, e.clientX, e.clientY);
+      if (point) refresh({kind: "click", ...point});
+    }
+  };
+  function visibility() {
+    if (document.hidden) { version++; sending = false; clear(); }
+    else if (unlock.hidden) refresh();
+  }
+  document.addEventListener("visibilitychange", visibility);
+  refresh();
+  return () => {
+    closed = true;
+    document.removeEventListener("visibilitychange", visibility);
+    clear();
+  };
+}
+
 // The panel owns its preview or video lease; remote credentials stay in Go.
-export function createComputerUI({ bridge, openDialog, field, dialogActions, getBots, getConversation, notify, run }) {
+export function createComputerUI({ icon, bridge, openDialog, field, dialogActions, getBots, getConversation, notify, run }) {
   const call = (kind, extra = {}) => bridge("Computer", { kind, ...extra });
   const body = () => document.getElementById("dialog-body");
   let generation = 0;
@@ -35,12 +151,52 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
     shutdown();
     const items = await call("computers") || [];
     const bots = getBots();
-    openDialog("伙伴的电脑", `<p class="form-help">为每位伙伴选择要操作的桌面。启用后，伙伴可在私聊和群聊中直接使用这台电脑。</p><button type="button" class="secondary" data-host>本机驱动与系统权限</button><div class="tool-list">${bots.map((b) => { const c = items.find((v) => v.bot_id === b.id); return `<div class="tool-item"><div><strong>${esc(b.name)}</strong><p class="form-help">${c ? `${esc(computerTypeLabel(c))} · ${c.enabled ? "启用" : "关闭"}` : "尚未配置"}</p></div><button type="button" class="secondary" data-config="${esc(b.id)}">配置</button>${c?.enabled ? `<button type="button" class="secondary" data-preview="${esc(b.id)}">打开电脑</button>` : ""}</div>`; }).join("") || '<p class="form-help">先创建一位伙伴。</p>'}</div>`);
+    const rows = bots.map(b => {
+      const c = items.find(v => v.bot_id === b.id);
+      return `<div class="tool-item">
+        <div><strong>${esc(b.name)}</strong><p class="form-help">${c ? esc(computerTypeLabel(c)) : "尚未配置"}</p></div>
+        ${c ? `<span class="setting-status ${c.enabled ? "enabled" : ""}">${c.enabled ? "已启用" : "已关闭"}</span>` : ""}
+        <button type="button" class="secondary" data-config="${esc(b.id)}">配置</button>
+        ${c?.enabled ? `<button type="button" class="secondary" data-preview="${esc(b.id)}">打开电脑</button><button type="button" class="secondary" data-phone-control="${esc(b.id)}">手机控制</button>` : ""}
+      </div>`;
+    });
+    openDialog("伙伴的电脑", `<button type="button" class="setting-link" data-host>
+        ${icon("monitor")}<span>本机驱动与系统权限</span>${icon("next")}
+      </button>
+      <h3>桌面分配</h3><p class="form-help">为伙伴启用电脑后，伙伴可在私聊和群聊中操作这台电脑。</p>
+      <div class="tool-list">${rows.join("") || '<p class="form-help">先创建一位伙伴。</p>'}</div>`);
     body().onclick = run(async (e) => {
       if (e.target.closest("[data-host]")) await host();
       const config = e.target.closest("[data-config]"), preview = e.target.closest("[data-preview]");
+      const phone = e.target.closest("[data-phone-control]");
+      if (phone) return phoneControl(bots.find(b => b.id === phone.dataset.phoneControl));
       if (config) await edit(items.find((v) => v.bot_id === config.dataset.config) || { bot_id: config.dataset.config });
       if (preview) await panel(items.find((v) => v.bot_id === preview.dataset.preview));
+    });
+  }
+  function phoneControl(bot) {
+    openDialog("手机控制", `<h3>${esc(bot.name)}的电脑</h3>
+      <p class="form-help">允许一台已配对的手机查看屏幕、点击、滚动和输入文字。请只把授权码输入自己的手机。生成新码会结束之前的手机控制。</p>
+      <p class="pair-code" data-code hidden></p>
+      <p class="form-help">在手机「设置 → 伙伴的电脑 → 打开电脑」输入授权码。授权码 5 分钟内有效，限用一次，连接后可操作 30 分钟。</p>
+      <div class="dialog-actions"><button type="button" class="secondary" data-back>返回列表</button>
+        <button type="button" class="secondary danger" data-revoke>撤销手机控制</button>
+        <button type="button" class="primary" data-issue>生成授权码</button></div>`);
+    const code = body().querySelector("[data-code]");
+    body().closest("dialog").addEventListener("close", () => { code.textContent = ""; }, {once: true});
+    body().onclick = run(async e => {
+      if (e.target.closest("[data-back]")) return home();
+      const button = e.target.closest("[data-issue], [data-revoke]");
+      if (!button || button.disabled) return;
+      const issue = button.hasAttribute("data-issue");
+      button.disabled = true;
+      try {
+        const value = await call("phone-control", {bot_id: issue ? bot.id : ""});
+        if (!code.isConnected || !code.closest("dialog").open) return;
+        code.hidden = !issue;
+        code.textContent = value;
+        if (!issue) notify("已撤销手机控制和未使用的授权码");
+      } finally { button.disabled = false; }
     });
   }
   async function host() {
@@ -49,7 +205,33 @@ export function createComputerUI({ bridge, openDialog, field, dialogActions, get
     const state = await call("host-status");
     if (generation !== current) return;
     const p = state.permissions || {};
-    openDialog("本机驱动与系统权限", `<p>内置驱动 ${esc(state.version || "")} · ${state.available ? "已安装" : "不可用"} · ${state.running ? "运行中" : "已停止"}</p>${state.error ? `<p class="form-help">${esc(state.error)}</p>` : ""}<p>辅助功能：${p.accessibility ? "已授权" : "未授权"}<br>屏幕录制：${p.screen_recording ? "已授权" : "未授权"}</p><p class="form-help">${p.supported ? "在系统设置中为 bqbot 开启辅助功能和屏幕录制权限；开发运行时请以系统提示中的应用为准。授权后刷新状态并重新启动驱动。若系统要求退出应用，请重新打开 bqbot。" : "内置本机控制目前仅支持 macOS。"}</p><div class="tool-buttons">${p.supported ? '<button type="button" class="secondary" data-host-action="permissions">请求系统权限</button><button type="button" class="secondary" data-permission="accessibility">辅助功能设置</button><button type="button" class="secondary" data-permission="screen_recording">屏幕录制设置</button>' : ""}<button type="button" class="secondary" data-host-action="refresh">刷新状态</button><button type="button" class="secondary" data-host-action="${state.running ? "restart" : "start"}" ${!state.available || !p.accessibility || !p.screen_recording ? "disabled" : ""}>${state.running ? "重新启动驱动" : "启动驱动"}</button><button type="button" class="secondary" data-host-action="stop">停止驱动</button><button type="button" class="secondary" data-host-back>返回电脑列表</button></div>`);
+    const allowed = p.accessibility && p.screen_recording;
+    const permission = (key, title, description) => `<div class="tool-item">
+      <div><strong>${title}</strong><p class="form-help">${description}</p></div>
+      <span class="setting-status ${p[key] ? "enabled" : ""}">${p[key] ? "已授权" : "未授权"}</span>
+      <button type="button" class="secondary" data-permission="${key}" aria-label="${title}设置">系统设置 ${icon("diagonal")}</button>
+    </div>`;
+    openDialog("本机驱动与系统权限", `
+      <div class="setting-banner">
+        <span class="setting-symbol">${icon("monitor")}</span>
+        <div><strong>内置驱动 ${esc(state.version || "")}</strong>
+          <span class="setting-status ${state.running ? "enabled" : ""}">${state.available ? "已安装" : "不可用"} · ${state.running ? "运行中" : "已停止"}</span></div>
+        <button type="button" class="secondary" data-host-action="refresh">${icon("refresh")}刷新状态</button>
+      </div>
+      ${state.error ? `<p class="form-error" role="alert">${esc(state.error)}</p>` : ""}
+      ${p.supported ? `<h3>系统权限</h3>
+        <div class="tool-list">
+          ${permission("accessibility", "辅助功能", "允许伙伴控制本机的鼠标和键盘。")}
+          ${permission("screen_recording", "屏幕录制", "允许伙伴查看本机屏幕。")}
+        </div>
+        <p class="form-help">在系统设置中为 bqbot 开启两项权限，再刷新状态并启动驱动。如果系统提示退出，请重新打开 bqbot。</p>`
+        : '<p class="form-help">内置本机控制目前仅支持 macOS。</p>'}
+      <div class="dialog-actions">
+        <button type="button" class="secondary" data-host-back>返回电脑列表</button>
+        ${p.supported && !allowed ? '<button type="button" class="primary" data-host-action="permissions">请求系统权限</button>' : ""}
+        ${state.running ? '<button type="button" class="secondary danger" data-host-action="stop">停止驱动</button>' : ""}
+        <button type="button" class="${allowed ? "primary" : "secondary"}" data-host-action="${state.running ? "restart" : "start"}" ${!state.available || !allowed ? "disabled" : ""}>${state.running ? "重新启动驱动" : "启动驱动"}</button>
+      </div>`);
     body().onclick = run(async (e) => {
       const setting = e.target.closest("[data-permission]");
       if (setting) { await call("host-settings", { permission: setting.dataset.permission }); return; }
