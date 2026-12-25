@@ -61,7 +61,7 @@ set -- build -platform "$platform"
 
 echo "==> mygo $* ($(go version | awk '{print $3}'))"
 # The packaging hook stages the platform driver and Linux workspace build context.
-RELEASE_TARGETS="$platform" go run github.com/egoist/mygo/cmd/mygo "$@"
+RELEASE_TARGETS="$platform" go tool mygo "$@"
 
 if [ ! -d "$app" ]; then
   echo "expected app bundle not found: $app" >&2
