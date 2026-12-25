@@ -58,9 +58,11 @@ func TestPairedClientsShareWorkspace(t *testing.T) {
 		return w
 	}
 	// The hosted client runs the very same JS modules as the desktop / mobile assets.
-	script, _ := fs.ReadFile(web.Assets, "app.js")
-	if !bytes.Equal(call("GET", "/app.js", nil, 200).Body.Bytes(), script) {
-		t.Fatal("different entry module")
+	for _, name := range []string{"start.js", "client.js", "app.js", "webview-compat.js"} {
+		script, err := fs.ReadFile(web.Assets, name)
+		if err != nil || !bytes.Equal(call("GET", "/"+name, nil, 200).Body.Bytes(), script) {
+			t.Fatalf("missing or different hosted module %s", name)
+		}
 	}
 	call("GET", "/api/directory", nil, 401)
 	pair := func(native bool) {

@@ -7,6 +7,8 @@
 ## 文件与数据流
 
 - `web/index.html`：页面骨架、语义标签和内容安全策略。
+- `web/start.js` 先恢复主题。桌面端直接进入聊天，浏览器和手机在配对或恢复会话成功后才加载聊天界面和渲染库。
+- `web/webview-compat.js` 为缺少原生弹窗或 `inert` 的 WebView 处理遮罩、键盘焦点和关闭后的焦点恢复。
 - `web/style.css`：浅色 / 深色主题、布局、窄窗口适配和减少动画偏好。
 - `web/app.js`：会话导航、消息渲染、草稿、图片、审批和管理表单。
 - `web/agents.js`：Agent 接入列表、模型筛选、思考强度和追加指令的可用条件。
@@ -15,7 +17,7 @@
 - `webgo/computer.go`、`webgo/voice.go`、`webgo/team.go`、`webgo/remote.go`：这些功能的封闭命令桥接；团队导出使用原生保存对话框。
 - `web/markdown.js` 和 `web/chat-math.js` 在单聊、群聊里排版 Markdown、静态 HTML 和 LaTeX 公式。宽表格与长公式可以横向滚动。HTML 支持文字颜色、对齐及强调，HTML 代码块可同时预览和展开源码。
 - `web/chat-media.js` 展示图片和文件。点击图片可放大，外链图片在点击加载后获取。同一条消息里的 Markdown 或 HTML 可以按文件名引用随附图片。Markdown 与 HTML 文件支持就地预览，较长文件显示前 192 KiB，保存时保留全部内容。
-- Markdown、HTML 解析和公式排版依赖随 WebView 离线打包。升级版本时在 `scripts/chat-format/` 运行 `npm ci` 和 `npm run build`，同步更新 `web/vendor/` 的构建产物与许可证。
+- Markdown、HTML 解析和公式排版依赖随 WebView 离线打包。`scripts/chat-format/build.mjs` 在构建时生成 HTML 实体解码表和 Markdown 转义表，减少 WebKit 启动时的字符串处理。升级版本时在 `scripts/chat-format/` 运行 `npm ci` 和 `npm run build`，核对依赖初始化代码和表结构，再同步更新 `web/vendor/` 的构建产物与许可证。
 - `webgo/desktop.go`：`Desktop.State`、显式 `Desktop.Action` 命令及文件选择、复制、外部链接操作。
 - `webgo/tools.go`：`Desktop.Tools` 显式命令，连接工具与自动化管理接口。
 - `webgo/window.go`：`webgo.Run` 窗口入口、前端绑定及桌面生命周期；根目录 `main.go` 负责进程与服务启动。
@@ -65,8 +67,17 @@
 ```sh
 go test ./webgo -run 'TestDesktop|TestWebFrontend' -count=1
 node --test tests/markdown.test.mjs
+node --test tests/client.test.mjs tests/pairing.test.mjs
 node --test tests/agents.test.mjs
 go build -o build/bqbot .
+```
+
+在 macOS 上可直接检查 iOS 的导航回调和连续故障保护，确认只有页面加载完成并稳定运行 30 秒后才恢复自动重试。测试向代理发送模拟通知，无需启动模拟器或触发真实崩溃。
+
+```sh
+mkdir -p build
+swiftc mobile/ios/App/App/WebContentRecovery.swift tests/webview-recovery.swift -o build/webview-recovery
+build/webview-recovery
 ```
 
 Go 测试覆盖切换伙伴期间的发送归属、持续私聊、并行任务、旧记录合并、群聊、记忆、搜索和嵌入资源。JavaScript 测试覆盖 Markdown 渲染与转义、模型思考强度和运行中追加指令的条件。视觉检查应使用实际 MyGo WebView，检查浅深色、窄窗口、长消息、表单和提问卡片；旧 `TestChatFrames` 只生成原生 UI 的截图。

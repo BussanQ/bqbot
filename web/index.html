@@ -10,7 +10,7 @@
     <meta name="color-scheme" content="light dark" />
     <title>bqbot · 你的 AI 工作空间</title>
     <link rel="stylesheet" href="./style.css" />
-    <script type="module" src="./app.js"></script>
+    <script type="module" src="./start.js"></script>
   </head>
   <body>
     <section id="client-connecting" class="client-entry" hidden>
@@ -38,7 +38,7 @@
       </div>
       <p id="client-error" role="alert"></p>
     </form></section>
-    <div class="workspace">
+    <div class="workspace" hidden>
       <button id="client-shade" type="button" aria-label="关闭导航"></button>
       <aside id="workspace-nav" class="sidebar" aria-label="工作空间导航">
         <div class="window-space" aria-hidden="true"></div>
@@ -80,6 +80,7 @@
           </button>
           <button class="icon-button" id="theme" aria-label="切换主题">
             <span data-icon="sun"></span>
+            <span data-icon="moon" hidden></span>
           </button>
         </div>
         <div class="local-status">

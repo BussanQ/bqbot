@@ -128,7 +128,7 @@ export function createVoiceUI({ bridge, openDialog, field, dialogActions, notify
     catch (error) { speaking = false; callMode = false; throw error; }
   }
   async function onConversation(state) {
-    const c = state && Object.hasOwn(state, "conversation") ? state.conversation : state;
+    const c = state && Object.prototype.hasOwnProperty.call(state, "conversation") ? state.conversation : state;
     if (!c) { if (conversationID) await stop(); conversationID = ""; seen.clear(); return; }
     lastConversation = c;
     if (c.id !== conversationID) {

@@ -13,7 +13,7 @@ const named = { Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b,
   PageUp: 0xff55, PageDown: 0xff56, End: 0xff57, Insert: 0xff63, Delete: 0xffff,
   CapsLock: 0xffe5, Shift: 0xffe1, Control: 0xffe3, Meta: 0xffeb, Alt: 0xffe9 };
 export function keysym(key, location) {
-  if (Object.hasOwn(named, key)) return named[key] + (location === 2 && ["Shift","Control","Alt","Meta"].includes(key) ? 1 : 0);
+  if (Object.prototype.hasOwnProperty.call(named, key)) return named[key] + (location === 2 && ["Shift","Control","Alt","Meta"].includes(key) ? 1 : 0);
   if (/^F([1-9]|1[0-9]|2[0-4])$/.test(key)) return 0xffbd + Number(key.slice(1));
   if ([...key].length !== 1) return 0;
   const cp = key.codePointAt(0);

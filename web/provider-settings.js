@@ -8,7 +8,7 @@ const protocols = [
 ];
 const options = pairs => pairs.map(([v, label]) => `<option value="${esc(v)}">${esc(label)}</option>`).join("");
 const cleanURL = value => value.trim().replace(/\/+$/, "");
-const byPreset = id => providerPresets.find(p => p.id === id) || providerPresets.at(-1);
+const byPreset = id => providerPresets.find(p => p.id === id) || providerPresets[providerPresets.length - 1];
 
 export function presetForLegacy(legacy) {
   if (!legacy?.base_url) return byPreset("openai");

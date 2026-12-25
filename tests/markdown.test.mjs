@@ -1,7 +1,35 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { markdown, htmlDocument, imageMarkup } from "../web/markdown.js";
+import { escapeHTML, markdown, htmlDocument, imageMarkup } from "../web/markdown.js";
 import { attachmentsHTML, documentPreview } from "../web/chat-media.js";
+
+test("startup uses precomputed Markdown and HTML lookup tables", async () => {
+  // Use a fresh module instance and exclude the Node module loader itself.
+  const charCodeAt = String.prototype.charCodeAt;
+  let runtimeLookup = false;
+  try {
+    String.prototype.charCodeAt = function (index) {
+      if (!runtimeLookup && new Error().stack.includes("/vendor/chat-format.js?startup:")) runtimeLookup = true;
+      return charCodeAt.call(this, index);
+    };
+    await import("../web/vendor/chat-format.js?startup");
+  } finally {
+    String.prototype.charCodeAt = charCodeAt;
+  }
+  assert.equal(runtimeLookup, false, "chat-format must not build lookup tables at import time");
+});
+
+test("precomputed tables preserve Markdown escapes and HTML entity decoding", () => {
+  for (let code = 33; code <= 126; code++) {
+    const char = String.fromCharCode(code);
+    const expected = /[a-z0-9]/i.test(char) ? "\\" + char : char;
+    assert.equal(markdown("A \\" + char + " B").trim(), "<p>A " + escapeHTML(expected) + " B</p>");
+  }
+  const entities = "A &copy; &amp; &NotEqualTilde; &Afr; &quot;";
+  for (const input of [entities, `<p>${entities}</p>`]) {
+    assert.equal(markdown(input).trim(), "<p>A © &amp; ≂\u0338 𝔄 &quot;</p>");
+  }
+});
 
 test("safe inline and block HTML share the message vocabulary", () => {
   const result = markdown('<section><h2>进度</h2><p>已<strong>完成</strong>，<mark>待复核</mark></p></section>');

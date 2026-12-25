@@ -1,5 +1,6 @@
 import { bindAttachmentMenu } from "./attachment-menu.js";
 import { installSelectMenus } from "./select-menu.js";
+import { installWebViewFallbacks, setInert } from "./webview-compat.js";
 import { createMentionPicker } from "./mentions.js";
 import { createModelPicker } from "./model-picker.js";
 import { bindProviderSettings } from "./provider-settings.js";
@@ -70,6 +71,7 @@ const paths = {
 const icon = (name) =>
   `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name] || paths.chat}"/></svg>`;
 const $ = (id) => document.getElementById(id);
+installWebViewFallbacks();
 installSelectMenus();
 for (const el of document.querySelectorAll("[data-icon]"))
   el.innerHTML = icon(el.dataset.icon);
@@ -93,11 +95,12 @@ function bindNavigation() {
   }
   function sync() {
     const open = !compactLayout.matches || root.hasAttribute("data-nav-open");
-    const wasDrawer = main.inert;
-    main.inert = open && drawerLayout.matches;
+    const wasDrawer = main.hasAttribute("inert");
+    const drawer = open && drawerLayout.matches;
+    setInert(main, drawer);
     toggle.setAttribute("aria-expanded", String(open));
     toggle.setAttribute("aria-label", open ? "收起对话列表" : "打开对话列表");
-    if (main.inert && !wasDrawer) {
+    if (drawer && !wasDrawer) {
       const target = nav.querySelector(".selected") ||
         [...nav.querySelectorAll("button:enabled")].find(button => button.getClientRects().length);
       target?.focus();
@@ -113,7 +116,7 @@ function bindNavigation() {
   compactLayout.addEventListener("change", resize);
   drawerLayout.addEventListener("change", resize);
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && main.inert && !document.querySelector("dialog[open]")) close();
+    if (event.key === "Escape" && main.hasAttribute("inert") && !document.querySelector("dialog[open]")) close();
   });
   resize();
 }
@@ -141,7 +144,7 @@ const drafts = new Map(),
   imageDrafts = new Map(),
   sending = new Set();
 const botByID = (id) => (state.bots || []).find((b) => b.id === id) ||
-  (Object.hasOwn(state.member_names || {}, id) ? {id, name:state.member_names[id]} : undefined);
+  (Object.prototype.hasOwnProperty.call(state.member_names || {}, id) ? {id, name:state.member_names[id]} : undefined);
 const currentBot = () => botByID(state.conversation?.bot_id || state.selected);
 const currentRoom = () =>
   (state.rooms || []).find((r) => r.id === state.conversation?.room_id);
@@ -369,6 +372,7 @@ function renderWelcome() {
   const emptyState = $("welcome-empty");
   if (c && emptyState.firstChild) emptyState.replaceChildren();
   $("welcome").hidden = !empty;
+  $("welcome").parentElement.classList.toggle("show-welcome", empty);
   if (!empty) return;
   emptyState.hidden = !!c;
   $("welcome-chat").hidden = !c;
@@ -642,6 +646,10 @@ function field(label, name, value = "", options = {}) {
       : `<input name="${name}" value="${esc(value)}" ${options.required ? "required" : ""} ${options.max ? `maxlength="${options.max}"` : ""} placeholder="${esc(options.placeholder || "")}">`;
   return `<label class="form-field"><span>${esc(label)}</span>${control}</label>`;
 }
+function showSettingsNav(visible) {
+  $("settings-nav").hidden = !visible;
+  $("dialog").classList.toggle("settings-open", visible);
+}
 function openDialog(title, body, onSubmit) {
   modelPicker.close();
   const generation = ++dialogGeneration;
@@ -653,6 +661,7 @@ function openDialog(title, body, onSubmit) {
   $("engine-switch").hidden = true;
   $("dialog-error").hidden = true;
   $("dialog-body").innerHTML = body;
+  $("dialog").classList.toggle("computer-view", !!$("dialog-body").querySelector(".computer-screen"));
   $("dialog-body").parentElement.scrollTop = 0;
   if (!$("dialog").open) $("dialog").showModal();
   const form = $("dialog-body").querySelector("form");
@@ -751,7 +760,7 @@ function openRoom(r) {
     notify("先添加一位 AI 伙伴，再创建协作空间。");
     return;
   }
-  const original = r ? structuredClone(r) : { members: [], reply_mode: "lead" };
+  const original = r ? { ...r, members: [...(r.members || [])] } : { members: [], reply_mode: "lead" };
   openDialog(
     r ? "编辑协作空间" : "创建群聊",
     `<form><fieldset class="member-picker"><legend>参与伙伴</legend><div class="member-options">${state.bots.map((b) => `<label class="check-label"><input type="checkbox" name="members" value="${esc(b.id)}" ${original.members.includes(b.id) ? "checked" : ""}>${avatar(b)}<span>${esc(b.name)}<br><small>${esc(agentName(b.engine))}</small></span></label>`).join("")}</div></fieldset>${field("空间名称", "name", original.name, { max: 120, placeholder: "留空时使用成员名称" })}<div class="form-row">${field("负责人", "lead_id", "", { select: [] })}${field(
@@ -795,7 +804,7 @@ function openPairedSettings() {
   const nav = $("settings-nav");
   nav.innerHTML = `<button type="button" data-page="providers">${icon("sliders")}模型提供商</button>
     <button type="button" data-page="computers">${icon("monitor")}伙伴的电脑</button>`;
-  nav.hidden = false;
+  showSettingsNav(true);
   const providers = $("paired-providers"), computers = $("paired-computers");
   const form = providers.closest("form");
   const generation = dialogGeneration;
@@ -870,7 +879,7 @@ async function openSettings(preferred, fromPicker = false) {
       notify("引擎设置已保存");
     },
   );
-  $("settings-nav").hidden = !!preferred;
+  showSettingsNav(!preferred);
   for (const button of $("settings-nav").querySelectorAll("button")) {
     button.setAttribute("aria-current", button.hasAttribute("data-engine-home") ? "page" : "false");
   }
@@ -1111,7 +1120,7 @@ function openMenu() {
   });
 }
 function openSearch() {
-  $("settings-nav").hidden = true;
+  showSettingsNav(false);
   openDialog(
     "搜索对话",
     `<form><div class="form-row" style="grid-template-columns:1fr auto"><input name="query" aria-label="搜索关键词" placeholder="搜索想法、问题或关键词…" required maxlength="512"><button class="primary" type="submit">搜索</button></div></form><div id="search-results"><p class="form-help">在所有伙伴、协作空间和已关闭对话中查找。</p></div>`,
@@ -1324,7 +1333,7 @@ $("dialog").addEventListener("close", () => {
     const providerKey = $("dialog-body").querySelector('[name="provider_key"]');
     if (providerKey) providerKey.value = "";
     computerUI.shutdown();
-    $("settings-nav").hidden = true;
+    showSettingsNav(false);
     syncAgentFields = null;
     dialogGeneration++;
     $("dialog-body").onclick = null;
@@ -1344,7 +1353,7 @@ $("settings-nav").onclick = run(async (e) => {
   };
   const key = Object.keys(button.dataset)[0];
   if (!pages[key]) return;
-  nav.inert = true;
+  setInert(nav, true);
   try {
     computerUI.shutdown();
     await pages[key]();
@@ -1352,7 +1361,7 @@ $("settings-nav").onclick = run(async (e) => {
       for (const item of nav.querySelectorAll("button")) item.setAttribute("aria-current", item === button ? "page" : "false");
     }
   } finally {
-    nav.inert = false;
+    setInert(nav, false);
   }
 });
 $("welcome").onclick = (e) => {
@@ -1548,33 +1557,6 @@ jumpButton.onclick = bottom;
 jumpButton.addEventListener("blur", () => {
   if (client && compactComposer.matches) hideJumpButton();
 });
-let theme;
-try {
-  theme = localStorage.getItem("bqbot-theme");
-} catch {}
-const media = matchMedia("(prefers-color-scheme: dark)");
-function applyTheme() {
-  const dark = theme ? theme === "dark" : media.matches;
-  const root = document.documentElement;
-  const next = dark ? "dark" : "light";
-  if (root.dataset.theme === next) return;
-  // Paint the whole palette together before re-enabling hover transitions.
-  root.classList.add("changing-theme");
-  root.dataset.theme = next;
-  $("theme").innerHTML = icon(dark ? "moon" : "sun");
-  $("theme").title = dark ? "切换为浅色" : "切换为深色";
-  $("theme").setAttribute("aria-label", $("theme").title);
-  requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove("changing-theme")));
-}
-$("theme").onclick = () => {
-  theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  try {
-    localStorage.setItem("bqbot-theme", theme);
-  } catch {}
-  applyTheme();
-};
-media.addEventListener("change", applyTheme);
-applyTheme();
 document.addEventListener("keydown", (e) => {
   if (client) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -1593,8 +1575,4 @@ document.addEventListener("keydown", (e) => {
 });
 // Load recovery state after registering the invalidation listener.
 if (window.mygo) window.mygo.on("desktop:changed", scheduleRefresh);
-(client ? client.then(module => module.startClient(refresh)) : refresh()).catch((err) => {
-  render();
-  $("status").hidden = false;
-  $("status").textContent = err.message;
-});
+export { refresh, render };

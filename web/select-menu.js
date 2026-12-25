@@ -113,7 +113,7 @@ export function installSelectMenus() {
       case "ArrowDown": highlight(enabled[Math.min(enabled.length - 1, index + 1)]); break;
       case "ArrowUp": highlight(enabled[Math.max(0, index - 1)]); break;
       case "Home": highlight(enabled[0]); break;
-      case "End": highlight(enabled.at(-1)); break;
+      case "End": highlight(enabled[enabled.length - 1]); break;
       default:
         if (e.key.length !== 1) return;
         prefix = (performance.now() - typedAt < 650 ? prefix : "") + e.key.toLowerCase();

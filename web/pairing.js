@@ -31,7 +31,8 @@ export function parsePairingOffer(text) {
 }
 
 export async function loadPairedHost(plugins) {
-  const { record } = await plugins.PinnedHttp.readPairing();
+  // Earlier iOS bridges resolve without a payload for an empty keychain.
+  const { record } = (await plugins.PinnedHttp.readPairing()) ?? {};
   if (record == null) return null;
   const host = JSON.parse(record);
   if (!host || httpsOrigin(host.origin) !== host.origin || !validTrust(host.trust)

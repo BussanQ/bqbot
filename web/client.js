@@ -268,7 +268,7 @@ export async function clientCall(method, value) {
         const name = value.name.replace(/[\\/:]/g, "_");
         const path =
           "bqbot-share/" +
-          crypto.randomUUID() +
+          (crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-")) +
           "/" +
           (name === "." || name === ".." ? "attachment" : name);
         const file = await window.Capacitor.Plugins.Filesystem.writeFile({
@@ -480,7 +480,7 @@ export async function startClient(refresh) {
     }
   }
   if (!native || host.token || legacy) await restore();
-  await refresh();
+  if (authenticated) await refresh();
   setInterval(() => {
     if (document.hidden) return;
     if (authenticated)

@@ -25,7 +25,8 @@ public final class PinnedHttpPlugin: CAPPlugin, CAPBridgedPlugin {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound {
-            call.resolve()
+            // An empty result object means there is no saved host on this device.
+            call.resolve([:])
         } else if status == errSecSuccess, let data = item as? Data, let record = String(data: data, encoding: .utf8) {
             call.resolve(["record": record])
         } else {

@@ -23,6 +23,17 @@ test("pairing a candidate never reuses a previous bearer or downgrades an existi
   assert.throws(() => pairingCandidate({ ...offer, trust: "system" }, saved));
 });
 
+test("an empty iOS keychain is distinct from failed or corrupt pairing reads", async () => {
+  const read = readPairing => loadPairedHost({ PinnedHttp: { readPairing } });
+  for (const result of [undefined, null, {}, { record: null }]) {
+    assert.equal(await read(async () => result), null);
+  }
+  await assert.rejects(read(async () => { throw Error("keychain locked"); }), /keychain locked/);
+  for (const record of ["", "broken", "null", "{}"]) {
+    await assert.rejects(read(async () => ({ record })));
+  }
+});
+
 test("restored sessions send the saved pin on requests and never retry over system trust", async () => {
   const saved = { origin: offer.origin, trust, token: "b".repeat(64) };
   let stored, count = 0;

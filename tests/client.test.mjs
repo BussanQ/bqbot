@@ -1,6 +1,68 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+function nativeClient(t, plugins, legacyServer = null) {
+  const elements = new Map();
+  const get = id => {
+    if (!elements.has(id)) elements.set(id, {
+      querySelector: get, setAttribute() {}, removeAttribute() {},
+    });
+    return elements.get(id);
+  };
+  globalThis.window = { addEventListener() {}, Capacitor: { isNativePlatform: () => true, Plugins: plugins } };
+  globalThis.document = {
+    documentElement: { dataset: {}, toggleAttribute() {}, removeAttribute() {} },
+    getElementById: get, querySelector: get, addEventListener() {},
+  };
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true, value: { getItem: key => key === "bqbot-server" ? legacyServer : null, removeItem() {} },
+  });
+  t.after(() => {
+    delete globalThis.window;
+    delete globalThis.document;
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  });
+  t.mock.method(globalThis, "setInterval", () => {});
+  return get;
+}
+
+test("an unpaired iPhone defers the chat UI until pairing succeeds", async t => {
+  const get = nativeClient(t, {
+    PinnedHttp: { readPairing: async () => undefined, savePairing: async () => {} },
+    CapacitorHttp: { request: async () => ({ status: 200, data: { device_token: "a".repeat(64) } }) },
+  });
+  const { startClient } = await import("../web/client.js?firstRun");
+  let refreshes = 0;
+  await startClient(async () => { refreshes++; });
+  assert.equal(refreshes, 0);
+  assert.equal(get("client-error").textContent, "");
+  assert.equal(get("client-pair").hidden, false);
+  assert.equal(get(".workspace").hidden, true);
+  get("client-code").value = "1234567890";
+  get("client-server").value = "https://mock.test";
+  await get("client-form").onsubmit({ preventDefault() {} });
+  assert.equal(refreshes, 1);
+  assert.equal(get(".workspace").hidden, false);
+});
+
+test("an empty iOS keychain still restores a legacy cookie session", async t => {
+  const calls = [];
+  const get = nativeClient(t, {
+    PinnedHttp: { readPairing: async () => ({}) },
+    CapacitorHttp: { request: async ({url}) => {
+      calls.push(url);
+      return { status: 200, data: { bots: [], rooms: [] } };
+    } },
+  }, "https://mock.test");
+  const { startClient } = await import("../web/client.js?legacy");
+  await startClient(async () => { calls.push("refresh"); });
+  assert.deepEqual(calls, ["https://mock.test/api/directory", "refresh"]);
+  assert.equal(get(".workspace").hidden, false);
+  assert.equal(get("client-connecting").hidden, true);
+});
+
 test("selecting a paired chat discards a delayed poll without replacing the new history or ETag", async (t) => {
   const stale = Promise.withResolvers();
   const calls = [];
@@ -25,14 +87,7 @@ test("selecting a paired chat discards a delayed poll without replacing the new 
       return reply({ id, bot_id: id, messages: [{ id: "from-" + id }] }, id);
     },
   };
-  const element = { querySelector: () => ({}), setAttribute() {}, removeAttribute() {} };
-  globalThis.window = { addEventListener() {}, Capacitor: { isNativePlatform: () => true, Plugins: { PinnedHttp: pinned } } };
-  globalThis.document = {
-    documentElement: { dataset: {}, toggleAttribute() {}, removeAttribute() {} },
-    getElementById: () => ({ ...element }), querySelector: () => ({}), addEventListener() {},
-  };
-  t.after(() => { delete globalThis.window; delete globalThis.document; });
-  t.mock.method(globalThis, "setInterval", () => {});
+  nativeClient(t, { PinnedHttp: pinned });
   const { startClient, clientCall } = await import("../web/client.js");
   const read = () => clientCall("State");
   await startClient(read);
