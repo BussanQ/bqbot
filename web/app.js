@@ -74,6 +74,50 @@ installSelectMenus();
 for (const el of document.querySelectorAll("[data-icon]"))
   el.innerHTML = icon(el.dataset.icon);
 const client = window.mygo ? null : import("./client.js");
+const compactLayout = matchMedia("(max-width: 1023px)");
+const drawerLayout = matchMedia("(max-width: 767px)");
+
+// Share the paired client's navigation state with narrower native windows.
+function bindNavigation() {
+  const root = document.documentElement;
+  const nav = $("workspace-nav");
+  const toggle = $("client-nav");
+  const main = document.querySelector(".main-panel");
+  const close = () => root.removeAttribute("data-nav-open");
+  if (!client) {
+    toggle.onclick = () => root.toggleAttribute("data-nav-open");
+    $("client-shade").onclick = close;
+    nav.addEventListener("click", (event) => {
+      if (drawerLayout.matches && event.target.closest("[data-select], [data-room]")) close();
+    });
+  }
+  function sync() {
+    const open = !compactLayout.matches || root.hasAttribute("data-nav-open");
+    const wasDrawer = main.inert;
+    main.inert = open && drawerLayout.matches;
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.setAttribute("aria-label", open ? "收起对话列表" : "打开对话列表");
+    if (main.inert && !wasDrawer) {
+      const target = nav.querySelector(".selected") ||
+        [...nav.querySelectorAll("button:enabled")].find(button => button.getClientRects().length);
+      target?.focus();
+    } else if (wasDrawer && !open && !$("dialog").open) {
+      toggle.focus({ preventScroll: true });
+    }
+  }
+  function resize() {
+    root.toggleAttribute("data-nav-open", compactLayout.matches && !drawerLayout.matches);
+    sync();
+  }
+  new MutationObserver(sync).observe(root, { attributes: true, attributeFilter: ["data-nav-open"] });
+  compactLayout.addEventListener("change", resize);
+  drawerLayout.addEventListener("change", resize);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && main.inert && !document.querySelector("dialog[open]")) close();
+  });
+  resize();
+}
+bindNavigation();
 const bridge = (method, ...args) => client
   ? client.then(module => module.clientCall(method, ...args))
   : window.mygo.call("Desktop." + method, ...args);
@@ -184,7 +228,7 @@ function nearBottom(viewportHeight = messageScroll.clientHeight) {
   return messageScroll.scrollHeight - messageScroll.scrollTop - viewportHeight < 90;
 }
 const jumpButton = $("jump-bottom");
-const compactComposer = matchMedia("(max-width: 700px), (pointer: coarse)");
+const compactComposer = matchMedia("(max-width: 767px), (pointer: coarse)");
 let jumpHideTimer;
 function hideJumpButton() {
   clearTimeout(jumpHideTimer);
@@ -216,7 +260,8 @@ function render() {
     key = c?.id || "",
     changed = key !== conversationKey;
   if (changed) {
-    if (client && matchMedia("(max-width: 850px)").matches) detailsOpen = false;
+    if (compactLayout.matches) detailsOpen = false;
+    if (drawerLayout.matches) document.documentElement.removeAttribute("data-nav-open");
     chatMedia.reset();
     mentions.close();
     closeAttachmentMenu();
@@ -280,7 +325,7 @@ function renderNavigation() {
     (state.rooms || [])
       .map(
         (r) =>
-          `<button class="room-row ${state.conversation?.room_id === r.id ? "selected" : ""}" data-room="${esc(r.id)}">${icon("hash")}<span class="agent-label">${esc(r.name)}</span>${state.unread["room:" + r.id] ? '<span class="nav-dot"></span>' : ""}</button>`,
+          `<button class="room-row ${state.conversation?.room_id === r.id ? "selected" : ""}" data-room="${esc(r.id)}" aria-current="${state.conversation?.room_id === r.id ? "page" : "false"}">${icon("hash")}<span class="agent-label">${esc(r.name)}</span>${state.unread["room:" + r.id] ? '<span class="nav-dot" aria-label="未读"></span>' : ""}</button>`,
       )
       .join("") || `<p class="nav-empty">${icon("users")}暂无协作空间</p>`;
   $("show-hidden").hidden = !showHidden && !state.bots?.some((b) => b.hidden);
@@ -293,6 +338,7 @@ function renderHeader() {
     r = currentRoom(),
     c = state.conversation;
   const button = $("conversation-config");
+  $("messages").setAttribute("aria-busy", String(!!c?.loading));
   $("empty-title").hidden = !!c;
   button.hidden = !c;
   $("conversation-menu").hidden = !c;
@@ -347,7 +393,7 @@ function toolLinesHTML(message) {
     const status = statuses[result?.status];
     return `<li><div class="tool-heading"><span>${esc(label)}</span>${status ? `<small class="tool-status" data-status="${esc(result.status)}">${status}</small>` : ""}</div>${result?.output ? `<pre class="tool-output" tabindex="0" aria-label="工具输出"><code>${esc(result.output)}</code></pre>` : ""}</li>`;
   });
-  return `<details class="tool-lines"><summary>工具与协作 · ${rows.length} 项活动</summary><ul>${rows.join("")}</ul></details>`;
+  return `<details class="tool-lines"><summary>${icon("tool")}工具与协作 · ${rows.length} 项活动${icon("chevron")}</summary><ul>${rows.join("")}</ul></details>`;
 }
 function messageAuthor(m) {
   if (m.from) return m.from;
@@ -370,10 +416,14 @@ function messageHTML(m, active, ref) {
   const inlineImages = new Set();
   const stop = active ? `<button class="icon-button" data-stop-run="${esc(m.id)}" aria-label="停止这项任务" title="停止这项任务">${icon("stop")}</button>` : "";
   const content = markdown(m.text, {attachments: m.attachments, loadedImages: chatMedia.loadedImages, inlineImages});
-  return `${human ? `<span class="avatar">${icon("user")}</span>` : avatar(b)}<div class="message-content">
-    <div class="message-heading"><strong>${esc(author)}</strong>${destination}<time>${time(m.at)}</time>
-    <div class="message-actions">${stop}${reply}<button class="icon-button" data-copy-message="${esc(m.id)}" aria-label="复制消息" title="复制消息">${icon("copy")}</button>${speak}</div></div>
-    ${quote}<div class="markdown">${content}</div>${attachmentsHTML(m.attachments, {inlineImages})}${toolLinesHTML(m)}</div>`;
+  return `<div class="message-content">
+    <div class="message-heading">
+      ${human ? `<span class="avatar">${icon("user")}</span>` : avatar(b)}
+      <strong>${esc(author)}</strong>${destination}<time>${time(m.at)}</time>
+      <div class="message-actions">${stop}${reply}<button class="icon-button" data-copy-message="${esc(m.id)}" aria-label="复制消息" title="复制消息">${icon("copy")}</button>${speak}</div>
+    </div>
+    <div class="message-body">${quote}<div class="markdown">${content}</div>${attachmentsHTML(m.attachments, {inlineImages})}${toolLinesHTML(m)}</div>
+  </div>`;
 }
 function renderMessages(changed) {
   const c = state.conversation,
@@ -620,6 +670,7 @@ function openDialog(title, body, onSubmit) {
         if (dialogGeneration === generation) {
           $("dialog-error").textContent = err.message;
           $("dialog-error").hidden = false;
+          $("dialog-error").scrollIntoView({ block: "nearest" });
         }
       } finally {
         submit.disabled = false;
@@ -1340,7 +1391,7 @@ $("inspector").onclick = run(async (e) => {
   if (e.target.closest("[data-partner-config]")) return openPartnerConfig(currentBot());
   const member = e.target.closest("[data-address-member]");
   if (member && currentRoom()) {
-    if (matchMedia("(max-width: 850px)").matches) {
+    if (compactLayout.matches) {
       detailsOpen = false;
       renderInspector();
     }
@@ -1512,6 +1563,7 @@ function applyTheme() {
   root.dataset.theme = next;
   $("theme").innerHTML = icon(dark ? "moon" : "sun");
   $("theme").title = dark ? "切换为浅色" : "切换为深色";
+  $("theme").setAttribute("aria-label", $("theme").title);
   requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove("changing-theme")));
 }
 $("theme").onclick = () => {

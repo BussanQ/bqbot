@@ -39,16 +39,17 @@
       <p id="client-error" role="alert"></p>
     </form></section>
     <div class="workspace">
-      <button id="client-shade" aria-label="关闭导航"></button><aside class="sidebar" aria-label="工作空间导航">
+      <button id="client-shade" type="button" aria-label="关闭导航"></button>
+      <aside id="workspace-nav" class="sidebar" aria-label="工作空间导航">
         <div class="window-space" aria-hidden="true"></div>
         <div class="brand">
           <span class="brand-mark" aria-hidden="true"></span><span>bqbot</span>
         </div>
-        <button class="search-trigger" id="search">
-          <span data-icon="search"></span><span>搜索所有对话</span
-          ><kbd>⌘ K</kbd>
+        <button class="search-trigger" id="search" aria-haspopup="dialog">
+          <span data-icon="search"></span><span>搜索所有对话</span>
+          <kbd>⌘ K</kbd>
         </button>
-        <button class="primary new-chat" id="new-bot">
+        <button class="primary new-chat" id="new-bot" aria-haspopup="dialog">
           <span data-icon="plus"></span>添加 AI 伙伴
         </button>
         <div class="navigation-scroll">
@@ -73,9 +74,11 @@
           <nav id="rooms" aria-label="协作空间"></nav>
         </div>
         <div class="sidebar-bottom">
-          <button id="client-logout" class="footer-button">断开设备</button><button id="settings" class="footer-button">
-            <span data-icon="settings"></span>设置</button
-          ><button class="icon-button" id="theme" aria-label="切换主题">
+          <button id="client-logout" class="footer-button">断开设备</button>
+          <button id="settings" class="footer-button" aria-haspopup="dialog">
+            <span data-icon="settings"></span>设置
+          </button>
+          <button class="icon-button" id="theme" aria-label="切换主题">
             <span data-icon="sun"></span>
           </button>
         </div>
@@ -85,7 +88,9 @@
       </aside>
       <main class="main-panel">
         <header class="topbar">
-          <button id="client-nav" class="icon-button" aria-label="打开对话列表"><span data-icon="panel"></span></button>
+          <button id="client-nav" type="button" class="icon-button" aria-label="打开对话列表" aria-controls="workspace-nav" aria-expanded="false">
+            <span data-icon="panel"></span>
+          </button>
           <h1 class="conversation-title">
             <span id="empty-title">你的 AI 工作空间</span>
             <button type="button" id="conversation-config" hidden>
@@ -94,9 +99,9 @@
               <span data-icon="chevron"></span>
             </button>
           </h1>
-          <span id="conversation-status" hidden></span>
+          <span id="conversation-status" role="status" hidden></span>
           <div class="topbar-actions">
-            <button type="button" id="conversation-menu" class="icon-button" data-menu aria-label="更多操作" title="更多操作" hidden><span data-icon="dots"></span></button>
+            <button type="button" id="conversation-menu" class="icon-button" data-menu aria-haspopup="dialog" aria-label="更多操作" title="更多操作" hidden><span data-icon="dots"></span></button>
             <button
               class="icon-button"
               id="details"
@@ -117,7 +122,9 @@
                 <section id="welcome" class="welcome" hidden>
                   <div id="welcome-empty" hidden></div>
                   <div id="welcome-chat" hidden>
-                    <img class="welcome-art" src="./welcome.png" alt="" width="640" height="385" />
+                    <div class="welcome-illustration">
+                      <img class="welcome-art" src="./welcome.png" alt="" width="640" height="385" />
+                    </div>
                     <h2><span id="welcome-greeting">你好，我是 </span><span id="welcome-name"></span></h2>
                     <p id="welcome-description"></p>
                     <div class="suggestions">

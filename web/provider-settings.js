@@ -103,7 +103,11 @@ export function bindProviderSettings(root, form, state, {legacy, fromPicker, upd
     const error = root.querySelector(".provider-error"), details = root.querySelector("details");
     const eye = root.querySelector("[data-eye]");
     const key = field("provider_key");
-    const notifyError = msg => { error.textContent = msg; error.hidden = false; };
+    const notifyError = msg => {
+      error.textContent = msg;
+      error.hidden = false;
+      error.scrollIntoView({ block: "nearest" });
+    };
     const reveal = visible => {
       key.type = visible ? "text" : "password";
       eye.innerHTML = icon(visible ? "eyeOff" : "eye");

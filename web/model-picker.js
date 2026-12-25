@@ -42,7 +42,8 @@ export function createModelPicker({ getBot, getKey, getEngines, read, save, upda
   }
   function position() {
     if (panel.hidden) return;
-    const r = button.getBoundingClientRect();
+    // Leave the draft visible while the model is being chosen.
+    const r = button.closest("#composer").getBoundingClientRect();
     panel.style.left = Math.max(8, Math.min(innerWidth - panel.offsetWidth - 8, r.right - panel.offsetWidth)) + "px";
     panel.style.top = Math.max(8, r.top - panel.offsetHeight - 8) + "px";
   }
