@@ -262,7 +262,7 @@ kbd {
   stroke-width: 2;
 }
 
-/* Keep the title and brand aligned, clear of native window controls. */
+/* Reserve a separate draggable row above the brand for native window controls. */
 .workspace {
   --rail-width: 252px;
   height: 100vh;
@@ -289,21 +289,23 @@ kbd {
   -webkit-user-select: none;
 }
 .window-space {
-  height: var(--bar-height);
+  height: max(50px, var(--mygo-titlebar-height, 0px));
   flex: none;
-  margin: 0 -12px calc(-1 * var(--bar-height));
+  margin-inline: -12px;
 }
 .brand {
   display: flex;
-  flex: 0 0 var(--bar-height);
+  flex: 0 0 32px;
   align-items: center;
   gap: 10px;
-  margin-left: max(10px, var(--mygo-titlebar-inset-left, 0px));
+  margin: 0 0 14px var(--space-3);
   font-size: 22px;
   font-weight: 700;
   line-height: 28px;
   letter-spacing: -.8px;
 }
+[data-client] .window-space { display: none; }
+[data-client] .brand { flex-basis: var(--bar-height); margin: 0 0 0 10px; }
 .brand-mark {
   display: inline-block;
   position: relative;
