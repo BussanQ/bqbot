@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -133,7 +134,24 @@ func (hd *handoff) grant(t *turn) (*driver.MCPServer, func(), error) {
 			os.Remove(f.Name())
 		})
 	}
-	return &driver.MCPServer{Command: hd.exe, Args: []string{"mcp", f.Name()}}, revoke, nil
+	return &driver.MCPServer{Command: hd.exe, Args: []string{"mcp", f.Name()}, RedactGrants: hd.redactGrants}, revoke, nil
+}
+
+var grantCandidate = regexp.MustCompile(`[0-9a-f]{64}`)
+
+// A host command may print a grant file. Only redact live credentials,
+// leaving ordinary checksums and git data in tool results intact.
+func (hd *handoff) redactGrants(text string) string {
+	return grantCandidate.ReplaceAllStringFunc(text, func(candidate string) string {
+		key := sha256.Sum256([]byte(candidate))
+		hd.mu.Lock()
+		_, active := hd.turn[key]
+		hd.mu.Unlock()
+		if active {
+			return "[redacted grant]"
+		}
+		return candidate
+	})
 }
 
 // caller is the turn whose token the request bears, nil for none.

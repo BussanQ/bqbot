@@ -163,3 +163,61 @@ func TestWorkspaceDoesNotBreakTextOnlyChat(t *testing.T) {
 		t.Fatalf("text chat acquired a workspace tool: %v", err)
 	}
 }
+
+func TestBuiltinLocalToolsRequireCurrentHost(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(st, &driver.Builtin{})
+	defer h.Close()
+	bot := store.Bot{ID: "local", Engine: "bqbot"}
+	prepare := func(want bool) driver.TurnInput {
+		t.Helper()
+		job := &turn{ctx: t.Context(), bot: bot}
+		in := driver.TurnInput{MCP: &driver.MCPServer{}}
+		cleanup, err := h.prepareExternal(job, &in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cleanup()
+		if (in.CheckLocalTools != nil) != want {
+			t.Fatalf("engine %s, expected local tools %v", bot.Engine, want)
+		}
+		for _, name := range []string{"bash", "read", "write", "edit", "glob", "grep"} {
+			if slices.Contains(in.MCP.Tools, name) {
+				t.Fatal("native tool leaked into MCP", name)
+			}
+		}
+		return in
+	}
+	prepare(false)
+	cfg := store.ComputerConfig{BotID: bot.ID, Provider: "host", Enabled: true, HostConsent: true}
+	if err := st.SaveComputer(cfg); err != nil {
+		t.Fatal(err)
+	}
+	active := prepare(true)
+	if err := active.CheckLocalTools(); err != nil {
+		t.Fatal(err)
+	}
+	bot.Engine = "pi"
+	prepare(false)
+	bot.Engine = "bqbot"
+	cfg.Enabled = false
+	if err := st.SaveComputer(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if active.CheckLocalTools() == nil {
+		t.Fatal("disabled host still accessible")
+	}
+	prepare(false)
+	for _, cfg := range []store.ComputerConfig{
+		{BotID: bot.ID, Provider: "vm", Enabled: true, URL: "http://127.0.0.1:1"},
+		{BotID: bot.ID, Provider: "workspace", Enabled: true, Managed: true},
+	} {
+		if err := st.SaveComputer(cfg); err != nil {
+			t.Fatal(err)
+		}
+		prepare(false)
+	}
+}

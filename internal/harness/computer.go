@@ -54,7 +54,7 @@ func (a *computerAccess) acquire(ctx context.Context) (func(), error) {
 	return func() { a.takeover.RUnlock(); <-a.action }, nil
 }
 
-func (h *Harness) prepareComputer(t *turn, g *externalGroup) error {
+func (h *Harness) prepareComputer(t *turn, g *externalGroup, in *driver.TurnInput) error {
 	configs, e := h.Store.Computers()
 	if e != nil {
 		return e
@@ -71,6 +71,19 @@ func (h *Harness) prepareComputer(t *turn, g *externalGroup) error {
 		if e := config.Validate(); e != nil {
 			return e
 		}
+		checkConfig := func() error {
+			current, err := h.Store.Computer(t.bot.ID)
+			if err != nil {
+				return err
+			}
+			if current != config {
+				return errors.New("computer configuration changed; retry in a new turn")
+			}
+			return nil
+		}
+		if t.bot.Engine == "bqbot" && config.Provider == "host" && config.HostConsent {
+			in.CheckLocalTools = checkConfig
+		}
 		h.bindComputer(t, config)
 		tool := mcpgateway.Tool{Name: "computer", Description: "Use this bot's configured desktop. screenshot captures the screen; click uses pixel coordinates; type inserts text; key accepts Return, Tab, Escape, BackSpace, arrows, Home, End, Page_Up, Page_Down, space; scroll accepts up/down and screenshot x/y coordinates.", InputSchema: json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["screenshot","click","type","key","scroll"]},"x":{"type":"integer","minimum":0,"maximum":32767},"y":{"type":"integer","minimum":0,"maximum":32767},"text":{"type":"string","maxLength":8192},"key":{"type":"string"},"direction":{"type":"string","enum":["up","down"]}},"required":["kind"],"additionalProperties":false}`)}
 		bindHost := h.Host.BindSession()
@@ -85,13 +98,8 @@ func (h *Harness) prepareComputer(t *turn, g *externalGroup) error {
 				return nil, err
 			}
 			defer release()
-			// Recheck the captured configuration before acting on the desktop.
-			current, e := h.Store.Computer(t.bot.ID)
-			if e != nil {
-				return nil, e
-			}
-			if current != config {
-				return nil, errors.New("computer configuration changed; retry in a new turn")
+			if err := checkConfig(); err != nil {
+				return nil, err
 			}
 			var action computer.Action
 			dec := json.NewDecoder(bytes.NewReader(args))
@@ -102,7 +110,7 @@ func (h *Harness) prepareComputer(t *turn, g *externalGroup) error {
 			if dec.Decode(new(any)) != io.EOF {
 				return nil, errors.New("invalid computer action")
 			}
-			out, e := computer.ExecuteWithStore(bindHost(ctx), current, action, h.Host, h.Store)
+			out, e := computer.ExecuteWithStore(bindHost(ctx), config, action, h.Host, h.Store)
 			if e != nil {
 				return nil, e
 			}

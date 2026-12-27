@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createComputerUI } from "../web/computer.js";
 
-function setup(items = [], status = {}) {
+function setup(items = [], status = {}, engine = "echo") {
   const calls = [], fields = new Map(), nodes = new Map();
   const form = { elements: {}, querySelector: () => ({}) };
   const root = { querySelector: (key) => {
@@ -26,7 +26,7 @@ function setup(items = [], status = {}) {
       form.elements.builtin = { checked: false };
     },
     field: (_, name, value, options) => { fields.set(name, value); form.elements[name] = { value, options }; return ""; },
-    dialogActions: () => "", getBots: () => [{ id: "bot", name: "伙伴" }],
+    dialogActions: () => "", getBots: () => [{ id: "bot", name: "伙伴", engine }],
     notify: () => {}, run: (fn) => fn,
   });
   const click = async (selector, dataset = {}) => {
@@ -66,6 +66,18 @@ test("enabling the host desktop needs one selection and keeps its connection loc
   assert.doesNotMatch(env.html, /name="host_consent"/);
   await env.save({ provider: "host", enabled: "on", url: "stale", token_env: "STALE" });
   assert.deepEqual(env.calls.at(-1).config, { bot_id: "bot", provider: "host", url: "", token_env: "", enabled: true, host_consent: true });
+});
+
+test("only the built-in host describes direct local tools in the existing switch", async () => {
+  for (const engine of ["bqbot", "pi"]) {
+    const env = setup([], {}, engine);
+    await env.ui.configure("bot");
+    const label = env.nodes.get("[data-enable-label]");
+    assert.equal(label.textContent.includes("Bash"), engine === "bqbot");
+    env.form.elements.provider.value = "vm";
+    env.form.onchange();
+    assert.doesNotMatch(label.textContent, /Bash/);
+  }
 });
 
 test("legacy local HTTP connections migrate only after explicit selection", async () => {

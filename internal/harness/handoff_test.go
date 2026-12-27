@@ -335,3 +335,25 @@ func TestPersonaRoster(t *testing.T) {
 		t.Errorf("persona %q", p)
 	}
 }
+
+func TestGrantRedactionForLocalTools(t *testing.T) {
+	rig := newRig(t)
+	server, revoke, err := rig.h.hand.grant(&turn{ctx: t.Context()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer revoke()
+	b, err := os.ReadFile(server.Args[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var grant mcp.Grant
+	if json.Unmarshal(b, &grant) != nil || grant.Token == "" {
+		t.Fatal("invalid test grant")
+	}
+	checksum := strings.Repeat("a", 64)
+	got := server.RedactGrants(string(b) + "\n" + checksum)
+	if strings.Contains(got, grant.Token) || !strings.Contains(got, checksum) {
+		t.Fatal("incorrect redaction")
+	}
+}

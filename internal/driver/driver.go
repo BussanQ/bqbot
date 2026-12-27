@@ -61,6 +61,9 @@ type TurnInput struct {
 	// MCP is the bqbot MCP server to give the turn, nil for none. The
 	// driver opens only that server's tools to the agent.
 	MCP *MCPServer
+	// CheckLocalTools is set only for the built-in engine on an enabled host.
+	// Recheck the binding before each native call in case the user disabled it.
+	CheckLocalTools func() error
 }
 
 // MCPServer is a stdio MCP server command.
@@ -69,6 +72,8 @@ type MCPServer struct {
 	Args    []string
 	// Tools adds the turn's discovered external tool names to the built-in list.
 	Tools []string
+	// RedactGrants removes active turn credentials before returning local output.
+	RedactGrants func(string) string `json:"-"`
 }
 
 // Driver runs turns on one engine.

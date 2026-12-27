@@ -170,7 +170,7 @@ func (h *Harness) prepareExternal(t *turn, in *driver.TurnInput) (func(), error)
 			return nil, err
 		}
 	}
-	if err = h.prepareComputer(t, group); err != nil {
+	if err = h.prepareComputer(t, group, in); err != nil {
 		cleanup()
 		return nil, err
 	}

@@ -250,6 +250,7 @@ export function createComputerUI({ icon, bridge, openDialog, field, dialogAction
   async function edit(c) {
     shutdown();
     const legacy = c.provider === "host" && !!c.url;
+    const localTools = getBots().find((bot) => bot.id === c.bot_id)?.engine === "bqbot";
     openDialog("电脑连接", `<form>${field("桌面类型", "provider", computerType(c), { select: Object.entries(computerTypes) })}${legacy ? '<label class="check-label" data-legacy><input type="checkbox" name="builtin">将旧本机 HTTP 连接改为内置驱动</label>' : ""}<div data-connection>${field("连接地址", "url", c.url || "")}${field("凭据环境变量名", "token_env", c.token_env || "")}</div><label class="check-label"><input type="checkbox" name="enabled" ${c.enabled && (c.provider !== "host" || c.host_consent) ? "checked" : ""}><span data-enable-label>启用此电脑</span></label><p class="form-help" data-host-help>控制运行 bqbot 的 Mac 当前桌面。保存后，在「本机驱动与系统权限」中授权并启动驱动。</p><p class="form-help" data-local-help>bqbot 会在本机用 Docker 为这位伙伴创建独立的 Linux 桌面。首次构建镜像可能需要几分钟。关闭会停止容器并保留文件。</p><p class="form-help" data-remote-help></p>${deployHelp}${dialogActions("保存电脑")}</form>`, async (data) => {
       const selected = data.get("provider"), managed = selected === "local-workspace";
       const provider = managed ? "workspace" : selected, builtin = provider === "host" && (!legacy || data.has("builtin"));
@@ -282,7 +283,10 @@ export function createComputerUI({ icon, bridge, openDialog, field, dialogAction
       form.elements.token_env.required = provider === "workspace";
       form.elements.url.placeholder = provider === "workspace" ? "http://127.0.0.1:18443" : "";
       form.elements.token_env.placeholder = provider === "workspace" ? "BQBOT_WORKSPACE_TOKEN" : "";
-      root.querySelector("[data-enable-label]").textContent = provider === "host" ? "启用本机桌面，允许伙伴查看屏幕和操作键鼠" : "启用此电脑";
+      const hostLabel = localTools
+        ? "启用本机桌面，允许伙伴查看屏幕、操作键鼠、直接执行 Bash 命令和读写本机文件，无需逐次确认"
+        : "启用本机桌面，允许伙伴查看屏幕和操作键鼠";
+      root.querySelector("[data-enable-label]").textContent = provider === "host" ? hostLabel : "启用此电脑";
       if (event?.target === form.elements.provider && provider === "host") form.elements.enabled.checked = c.provider === "host" && c.enabled && c.host_consent;
       root.querySelector("[data-host-help]").hidden = !builtin;
       const connectionHelp = root.querySelector("[data-remote-help]");
