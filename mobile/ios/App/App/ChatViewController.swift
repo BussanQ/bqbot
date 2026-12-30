@@ -4,6 +4,7 @@ import WebKit
 
 final class ChatViewController: CAPBridgeViewController {
     private var recovery: WebContentRecovery?
+    private var backdropObservation: NSKeyValueObservation?
 
     override func capacitorDidLoad() {
         super.capacitorDidLoad()
@@ -13,7 +14,12 @@ final class ChatViewController: CAPBridgeViewController {
         // UIKit moves the whole chat viewport with the docked keyboard.
         // Web content remains responsible for its own safe-area padding.
         let container = UIView()
-        container.backgroundColor = .systemBackground
+        // Let the page background show through the keyboard and the resizing viewport.
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        backdropObservation = webView.observe(\.underPageBackgroundColor, options: [.initial]) { [weak container] webView, _ in
+            container?.backgroundColor = webView.underPageBackgroundColor
+        }
         view = container
         container.addSubview(webView)
         webView.translatesAutoresizingMaskIntoConstraints = false
