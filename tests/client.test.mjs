@@ -28,6 +28,35 @@ function nativeClient(t, plugins, legacyServer = null) {
   return get;
 }
 
+test("the iOS keyboard follows the saved theme and subsequent in-app switches", async t => {
+  const styles = [];
+  const ready = Promise.withResolvers();
+  const get = nativeClient(t, {
+    PinnedHttp: { readPairing: async () => undefined },
+    Keyboard: {
+      setStyle: async ({ style }) => styles.push(style),
+      setAccessoryBarVisible: async () => ready.resolve(),
+    },
+  });
+  window.Capacitor.getPlatform = () => "ios";
+  localStorage.getItem = key => key === "bqbot-theme" ? "dark" : null;
+  document.documentElement.classList = { add() {}, remove() {} };
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
+  globalThis.requestAnimationFrame = fn => fn();
+  globalThis.MutationObserver = class { observe() {} };
+  t.after(() => {
+    delete globalThis.matchMedia;
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.MutationObserver;
+  });
+  await import("../web/start.js");
+  await ready.promise;
+  assert.deepEqual(styles, ["DARK"]);
+  get("theme").onclick();
+  get("theme").onclick();
+  assert.deepEqual(styles, ["DARK", "LIGHT", "DARK"]);
+});
+
 test("an unpaired iPhone defers the chat UI until pairing succeeds", async t => {
   const get = nativeClient(t, {
     PinnedHttp: { readPairing: async () => undefined, savePairing: async () => {} },

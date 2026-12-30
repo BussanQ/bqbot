@@ -14,6 +14,11 @@ function applyTheme() {
   // Paint the whole palette together before re-enabling hover transitions.
   root.classList.add("changing-theme");
   root.dataset.theme = next;
+  // The iOS keyboard uses the system appearance unless we set it before focus.
+  if (window.Capacitor?.getPlatform?.() === "ios") {
+    window.Capacitor.Plugins?.Keyboard?.setStyle?.({ style: dark ? "DARK" : "LIGHT" })
+      .catch(error => console.warn("设置键盘外观失败", error));
+  }
   $("theme").querySelector('[data-icon="sun"]').hidden = dark;
   $("theme").querySelector('[data-icon="moon"]').hidden = !dark;
   $("theme").title = dark ? "切换为浅色" : "切换为深色";
