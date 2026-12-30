@@ -7,10 +7,50 @@ const empty = () => ({ bots: [], rooms: [], engines: [], unread: {}, conversatio
 let host = { origin: native ? "" : location.origin, trust: "system", token: "" };
 let selected = null, directory = null;
 let lastView = null, historyPage = null;
+const IDLE_POLL_MS = 1500;
+const ACTIVE_POLL_MS = 180;
 let authenticated = false,
   prioritizeConversation = false,
   generation = 0,
-  directoryAt = 0;
+  directoryAt = 0,
+  pollTimer = null,
+  polling = false,
+  streamActive = false,
+  pollTick = null;
+
+function canFastPoll() {
+  return authenticated && streamActive && !!pollTick && typeof document !== "undefined" && !document.hidden;
+}
+function stopFastPoll() {
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
+async function runPollTick() {
+  if (!pollTick || polling || typeof document === "undefined" || document.hidden) return;
+  polling = true;
+  try {
+    await pollTick();
+  } finally {
+    polling = false;
+    if (canFastPoll()) scheduleFastPoll();
+    else stopFastPoll();
+  }
+}
+function scheduleFastPoll() {
+  if (pollTimer !== null || polling || !canFastPoll()) return;
+  pollTimer = setTimeout(async () => {
+    pollTimer = null;
+    if (polling || !canFastPoll()) return;
+    await runPollTick();
+  }, ACTIVE_POLL_MS);
+}
+function setStreamActive(active) {
+  streamActive = !!active;
+  if (streamActive) scheduleFastPoll();
+  else stopFastPoll();
+}
 
 function showClientScreen(screen) {
   $("client-pair").hidden = screen !== "pair";
@@ -20,6 +60,8 @@ function showClientScreen(screen) {
 function pairScreen(message = "") {
   authenticated = false;
   prioritizeConversation = false;
+  setStreamActive(false);
+  stopFastPoll();
   selected = directory = null;
   lastView = historyPage = null;
   generation++;
@@ -113,6 +155,7 @@ async function state() {
   const choice = selected;
   let c = choice ? await request("/api/conversation?" + new URLSearchParams(choice)) : null;
   if (version !== generation) return null;
+  setStreamActive(c?.busy || c?.active_replies?.length > 0);
   if (c) {
     const tail = c.messages || [];
     const previous = historyPage;
@@ -133,6 +176,7 @@ async function action(v) {
     case "select":
       selected = target(v.scope, v.id);
       prioritizeConversation = true;
+      setStreamActive(false);
       generation++;
       document.documentElement.removeAttribute("data-nav-open");
       return {
@@ -151,12 +195,14 @@ async function action(v) {
     }
     case "send": {
       const to = target(v.scope, v.id);
-      return request("/api/messages?" + new URLSearchParams(to), {
+      const res = await request("/api/messages?" + new URLSearchParams(to), {
         text: v.text,
         attachments: v.attachments,
         reply_to: v.reply_to,
         mode: v.mode,
       });
+      setStreamActive(true);
+      return res;
     }
     case "stop":
       return request("/api/stop?" + new URLSearchParams(target(v.scope, v.id)), {run_id: v.run_id});
@@ -344,6 +390,9 @@ export async function startClient(refresh) {
   $("client-logout").onclick = async () => {
     try {
       await request("/logout", {});
+      authenticated = false;
+      setStreamActive(false);
+      stopFastPoll();
       if (native && !legacy) await savePairedHost(window.Capacitor.Plugins, { origin: host.origin, trust: host.trust, token: "" });
       location.reload();
     } catch (e) {
@@ -385,6 +434,7 @@ export async function startClient(refresh) {
     host = candidate;
     connected();
     await refresh();
+    if (canFastPoll()) scheduleFastPoll();
   }
 
   async function connect(readOffer) {
@@ -421,7 +471,10 @@ export async function startClient(refresh) {
   });
   $("client-scan-cancel").onclick = () => scanner?.abort();
   document.addEventListener("visibilitychange", () => { if (document.hidden) scanner?.abort(); });
-  window.addEventListener("pagehide", () => scanner?.abort());
+  window.addEventListener("pagehide", () => {
+    scanner?.abort();
+    stopFastPoll();
+  });
 
   form.onsubmit = (event) => {
     event.preventDefault();
@@ -479,16 +532,37 @@ export async function startClient(refresh) {
       restoring = false;
     }
   }
-  if (!native || host.token || legacy) await restore();
-  if (authenticated) await refresh();
-  setInterval(() => {
-    if (document.hidden) return;
-    if (authenticated)
-      refresh().catch((e) => {
+  pollTick = async () => {
+    if (typeof document === "undefined" || document.hidden) return;
+    if (authenticated) {
+      try {
+        await refresh();
+      } catch (e) {
+        setStreamActive(false);
+        if (typeof document === "undefined") return;
         $("status").hidden = false;
         $("status").textContent = e.message;
-      });
-    else if (retryAt && Date.now() >= retryAt && !restoring && !submit.disabled)
-      restore().then(() => authenticated && refresh()).catch(e => { $("client-error").textContent = e.message; });
-  }, 1500);
+      }
+    } else if (retryAt && Date.now() >= retryAt && !restoring && !submit.disabled) {
+      try {
+        await restore();
+        if (authenticated && typeof document !== "undefined") await refresh();
+      } catch (e) {
+        if (typeof document === "undefined") return;
+        $("client-error").textContent = e.message;
+      }
+    }
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stopFastPoll();
+    else if (canFastPoll()) scheduleFastPoll();
+  });
+  if (!native || host.token || legacy) await restore();
+  if (authenticated) await refresh();
+  if (canFastPoll()) scheduleFastPoll();
+  setInterval(() => {
+    if (typeof document === "undefined" || document.hidden || polling) return;
+    if (streamActive && pollTimer !== null) return;
+    runPollTick();
+  }, IDLE_POLL_MS);
 }

@@ -189,8 +189,11 @@ function run(fn) {
   };
 }
 function scheduleRefresh() {
-  clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(() => refresh().catch(showError), 75);
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    refresh().catch(showError);
+  }, 50);
 }
 async function refresh(replace = false) {
   if (refreshJob && !replace) {
