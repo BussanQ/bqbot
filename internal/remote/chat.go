@@ -167,21 +167,39 @@ type chatView struct {
 	Busy            bool            `json:"busy"`
 	Running         int             `json:"running"`
 	ActiveReplies   []string        `json:"active_replies,omitempty"`
+	ActiveMembers   []string        `json:"active_members,omitempty"`
+	Answering       string          `json:"answering,omitempty"`
+	Phase           string          `json:"phase,omitempty"`
+	ActiveSince     time.Time       `json:"active_since,omitempty"`
+	ElapsedMs       *int64          `json:"elapsed_ms,omitempty"`
 	Queued          int             `json:"queued"`
 	Error           string          `json:"error,omitempty"`
 }
 
 type chatStreamUpdate struct {
-	RunID      string         `json:"run_id,omitempty"`
-	Busy       bool           `json:"busy"`
-	Running    int            `json:"running"`
-	Queued     int            `json:"queued"`
-	User       *store.Message `json:"user,omitempty"`
-	QueuedUser *store.Message `json:"queued_user,omitempty"`
-	Reply      *store.Message `json:"reply,omitempty"`
-	ReplyID    string         `json:"reply_id,omitempty"`
-	ReplyDelta string         `json:"reply_delta,omitempty"`
-	Error      string         `json:"error,omitempty"`
+	RunID         string         `json:"run_id,omitempty"`
+	Busy          bool           `json:"busy"`
+	Running       int            `json:"running"`
+	Queued        int            `json:"queued"`
+	ActiveMembers []string       `json:"active_members,omitempty"`
+	Answering     string         `json:"answering,omitempty"`
+	Phase         string         `json:"phase,omitempty"`
+	ActiveSince   time.Time      `json:"active_since,omitempty"`
+	ElapsedMs     *int64         `json:"elapsed_ms,omitempty"`
+	User          *store.Message `json:"user,omitempty"`
+	QueuedUser    *store.Message `json:"queued_user,omitempty"`
+	Reply         *store.Message `json:"reply,omitempty"`
+	ReplyID       string         `json:"reply_id,omitempty"`
+	ReplyDelta    string         `json:"reply_delta,omitempty"`
+	Error         string         `json:"error,omitempty"`
+}
+
+func elapsedMs(activeSince time.Time) *int64 {
+	if activeSince.IsZero() {
+		return nil
+	}
+	ms := max(int64(0), time.Since(activeSince).Milliseconds())
+	return &ms
 }
 
 // Only the public chat fields pass through the device gateway.
@@ -227,6 +245,12 @@ func conversationWithSeq(b chatBackend, scope, id, bot, before string) (chatView
 	c.Busy = u.Busy
 	c.WaitingApproval = len(u.Approvals) > 0
 	c.Queued, c.Running = u.Queued, u.Running
+	c.ActiveMembers = slices.Clone(u.ActiveMembers)
+	c.Answering = u.Answering
+	c.Phase = u.Phase
+	if u.Busy && !u.ActiveSince.IsZero() {
+		c.ActiveSince = u.ActiveSince
+	}
 	for _, reply := range u.LiveReplies {
 		c.ActiveReplies = append(c.ActiveReplies, reply.ID)
 	}
@@ -314,6 +338,9 @@ func (g *Gateway) serveConversationEvents(w http.ResponseWriter, r *http.Request
 	lastReplyText := map[string]string{}
 	lastReplyAttach := map[string]int{}
 	lastBusy, lastRunning, lastQueued := false, 0, 0
+	lastPhase, lastAnswering := "", ""
+	var lastActiveSince time.Time
+	var lastActiveMembers []string
 	seedFromView := func(v chatView) {
 		clear(lastReplyText)
 		clear(lastReplyAttach)
@@ -328,6 +355,9 @@ func (g *Gateway) serveConversationEvents(w http.ResponseWriter, r *http.Request
 			}
 		}
 		lastBusy, lastRunning, lastQueued = v.Busy, v.Running, v.Queued
+		lastPhase, lastAnswering = v.Phase, v.Answering
+		lastActiveSince = v.ActiveSince
+		lastActiveMembers = slices.Clone(v.ActiveMembers)
 	}
 	syncSnapshot := func(errText string) bool {
 		v, seq, err := conversationWithSeq(b, scope, id, bot, "")
@@ -339,10 +369,16 @@ func (g *Gateway) serveConversationEvents(w http.ResponseWriter, r *http.Request
 		}
 		v.Error = errText
 		seedFromView(v)
+		if v.Busy && !v.ActiveSince.IsZero() {
+			v.ElapsedMs = elapsedMs(v.ActiveSince)
+		}
 		return emit("snapshot", v)
 	}
 
 	seedFromView(view)
+	if view.Busy && !view.ActiveSince.IsZero() {
+		view.ElapsedMs = elapsedMs(view.ActiveSince)
+	}
 	if !emit("snapshot", view) {
 		return
 	}
@@ -439,6 +475,8 @@ func (g *Gateway) serveConversationEvents(w http.ResponseWriter, r *http.Request
 					if matchesConversationUpdate(scope, id, next) && isCoalesceableTextUpdate(next) &&
 						next.RunID == u.RunID &&
 						next.Busy == u.Busy && next.Running == u.Running && next.Queued == u.Queued &&
+						next.Phase == u.Phase && next.Answering == u.Answering &&
+						next.ActiveSince.Equal(u.ActiveSince) && slices.Equal(next.ActiveMembers, u.ActiveMembers) &&
 						len(next.Reply.Attachments) == len(u.Reply.Attachments) {
 						u = next
 						if u.Sequence > lastSeq {
@@ -456,11 +494,18 @@ func (g *Gateway) serveConversationEvents(w http.ResponseWriter, r *http.Request
 		}
 
 		out := chatStreamUpdate{
-			RunID:   u.RunID,
-			Busy:    u.Busy,
-			Running: u.Running,
-			Queued:  u.Queued,
-			Error:   u.Error,
+			RunID:         u.RunID,
+			Busy:          u.Busy,
+			Running:       u.Running,
+			Queued:        u.Queued,
+			ActiveMembers: slices.Clone(u.ActiveMembers),
+			Answering:     u.Answering,
+			Phase:         u.Phase,
+			Error:         u.Error,
+		}
+		if u.Busy && !u.ActiveSince.IsZero() {
+			out.ActiveSince = u.ActiveSince
+			out.ElapsedMs = elapsedMs(u.ActiveSince)
 		}
 		if u.User != nil {
 			m := decoratePublicMessage(*u.User, u.BotID)
@@ -487,13 +532,18 @@ func (g *Gateway) serveConversationEvents(w http.ResponseWriter, r *http.Request
 			}
 		}
 		if out.User == nil && out.QueuedUser == nil && out.Reply == nil && out.ReplyDelta == "" && out.Error == "" &&
-			out.Busy == lastBusy && out.Running == lastRunning && out.Queued == lastQueued {
+			out.Busy == lastBusy && out.Running == lastRunning && out.Queued == lastQueued &&
+			out.Phase == lastPhase && out.Answering == lastAnswering &&
+			out.ActiveSince.Equal(lastActiveSince) && slices.Equal(out.ActiveMembers, lastActiveMembers) {
 			if chClosed {
 				return
 			}
 			continue
 		}
 		lastBusy, lastRunning, lastQueued = out.Busy, out.Running, out.Queued
+		lastPhase, lastAnswering = out.Phase, out.Answering
+		lastActiveSince = out.ActiveSince
+		lastActiveMembers = slices.Clone(out.ActiveMembers)
 		if !emit("update", out) {
 			return
 		}
@@ -575,18 +625,28 @@ func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request, deviceKey stri
 			g.serveConversationEvents(w, r, b, deviceKey, scope, id, bot)
 			return
 		case "/api/conversation":
-			result, err = conversation(b, scope, id, bot, q.Get("before"))
+			var view chatView
+			view, err = conversation(b, scope, id, bot, q.Get("before"))
 			if err == nil {
-				payload, e := json.Marshal(result)
+				stable, e := json.Marshal(view)
 				if e != nil {
 					reject(w, 500)
 					return
 				}
-				tag := fmt.Sprintf(`"%x"`, sha256.Sum256(payload))
+				tag := fmt.Sprintf(`"%x"`, sha256.Sum256(stable))
 				w.Header().Set("ETag", tag)
 				if r.Header.Get("If-None-Match") == tag {
 					w.WriteHeader(http.StatusNotModified)
 					return
+				}
+				payload := stable
+				if view.Busy && !view.ActiveSince.IsZero() {
+					view.ElapsedMs = elapsedMs(view.ActiveSince)
+					payload, e = json.Marshal(view)
+					if e != nil {
+						reject(w, 500)
+						return
+					}
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write(payload)

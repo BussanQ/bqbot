@@ -146,9 +146,9 @@
                 </section>
                 <button type="button" id="older-messages" class="secondary" hidden>加载更早的消息</button>
                 <div id="messages" role="log" aria-label="聊天消息"></div>
-                <div id="typing" class="typing" role="status" hidden>
-                  <span></span><span></span><span></span
-                  ><small id="turn-status"></small>
+                <div id="typing" class="typing" role="status" aria-live="polite" hidden>
+                  <span class="typing-icon" data-icon="activity" aria-hidden="true"></span>
+                  <span id="turn-status" class="typing-text"></span>
                 </div>
               </div>
             </div>

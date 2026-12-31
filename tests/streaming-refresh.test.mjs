@@ -503,7 +503,7 @@ test("web/client.js uses native SSE streaming on mobile with 50ms render throttl
   assert.equal(states.length, 1);
   assert.equal(states[0].conversation.messages.length, 1);
 
-  // Rapid streaming updates fold in memory and schedule a single 50ms throttled render.
+  // Rapid streaming updates fold phase, timing, and text deltas into one 50ms render timer.
   s1.cb({
     id: s1.args.id,
     kind: "event",
@@ -513,20 +513,39 @@ test("web/client.js uses native SSE streaming on mobile with 50ms render throttl
       busy: true,
       running: 1,
       queued: 0,
-      reply: { id: "r1", bot_id: "a", role: "assistant", text: "你" },
+      phase: "tool",
+      active_since: "2026-12-31T02:00:00Z",
+      elapsed_ms: 1200,
+      reply: { id: "r1", bot_id: "a", role: "assistant", text: "" },
     }),
   });
   s1.cb({
     id: s1.args.id,
     kind: "event",
     event: "update",
-    data: JSON.stringify({ run_id: "r1", busy: true, running: 1, queued: 0, reply_id: "r1", reply_delta: "好" }),
+    data: JSON.stringify({
+      run_id: "r1",
+      busy: true,
+      running: 1,
+      queued: 0,
+      phase: "responding",
+      active_since: "2026-12-31T02:00:00Z",
+      elapsed_ms: 2100,
+      reply_id: "r1",
+      reply_delta: "你",
+    }),
   });
   s1.cb({
     id: s1.args.id,
     kind: "event",
     event: "update",
-    data: JSON.stringify({ run_id: "r1", busy: true, running: 1, queued: 0, reply_id: "r1", reply_delta: "！" }),
+    data: JSON.stringify({ run_id: "r1", busy: true, running: 1, queued: 0, phase: "responding", reply_id: "r1", reply_delta: "好" }),
+  });
+  s1.cb({
+    id: s1.args.id,
+    kind: "event",
+    event: "update",
+    data: JSON.stringify({ run_id: "r1", busy: true, running: 1, queued: 0, phase: "responding", reply_id: "r1", reply_delta: "！" }),
   });
   assert.equal(activeTimeouts().length, 1, "rapid deltas should coalesce into one 50ms render timer");
   assert.equal(activeTimeouts()[0].delay, 50);
@@ -537,6 +556,9 @@ test("web/client.js uses native SSE streaming on mobile with 50ms render throttl
   assert.equal(restConversationCalls, 0, "streaming render reads memory with zero REST polls");
   assert.equal(states.at(-1).conversation.messages.at(-1).text, "你好！");
   assert.deepEqual(states.at(-1).conversation.active_replies, ["r1"]);
+  assert.equal(states.at(-1).conversation.phase, "responding");
+  assert.equal(states.at(-1).conversation.active_since, "2026-12-31T02:00:00Z");
+  assert.equal(states.at(-1).conversation.elapsed_ms, 2100);
 
   // Base 1500ms interval does not poll /api/conversation while stream is live.
   intervals[0].fn();
@@ -815,4 +837,119 @@ test("web/client.js SSE works without Promise.withResolvers and surfaces non-200
   assert.equal(get("status").hidden, true);
   assert.equal(get("status").textContent, "");
   assert.equal(states.at(-1).conversation.messages[0].text, "recovered");
+});
+
+test("web/client.js optimistic send avoids stuck busy when SSE completes before POST returns", async (t) => {
+  const elements = new Map();
+  const get = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, { querySelector: get, setAttribute() {}, removeAttribute() {}, hidden: false, textContent: "" });
+    }
+    return elements.get(id);
+  };
+  t.mock.method(globalThis, "setTimeout", () => 1);
+  t.mock.method(globalThis, "clearTimeout", () => {});
+  t.mock.method(globalThis, "setInterval", () => 999);
+
+  const openedStreams = [];
+  let postReply = null;
+  const pinned = {
+    readPairing: async () => ({
+      record: JSON.stringify({
+        origin: "https://mock.test",
+        trust: "sha256/" + Buffer.alloc(32).toString("base64"),
+        token: "a".repeat(64),
+      }),
+    }),
+    async request({ path }) {
+      if (path === "/api/directory") {
+        return { status: 200, text: JSON.stringify({ bots: [{ id: "a", name: "A" }], rooms: [] }) };
+      }
+      if (path.startsWith("/api/messages")) {
+        return postReply.promise;
+      }
+      return { status: 200, text: JSON.stringify({}) };
+    },
+    openStream(args, cb) {
+      openedStreams.push({ args, cb });
+    },
+    closeStream() {},
+  };
+
+  globalThis.window = {
+    addEventListener() {},
+    Capacitor: { isNativePlatform: () => true, Plugins: { PinnedHttp: pinned } },
+  };
+  globalThis.document = {
+    hidden: false,
+    documentElement: { dataset: {}, toggleAttribute() {}, removeAttribute() {} },
+    getElementById: get,
+    querySelector: get,
+    addEventListener() {},
+  };
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: () => null, removeItem() {} },
+  });
+  t.after(() => {
+    delete globalThis.window;
+    delete globalThis.document;
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  });
+
+  const { startClient, clientCall } = await import("../web/client.js?optimisticSendRace");
+  const startPromise = startClient(() => clientCall("State"));
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  const stream = openedStreams[0];
+  stream.cb({ id: stream.args.id, kind: "open", status: 200 });
+  stream.cb({
+    id: stream.args.id,
+    kind: "event",
+    event: "snapshot",
+    data: JSON.stringify({ id: "a", bot_id: "a", busy: false, messages: [] }),
+  });
+  await startPromise;
+
+  // Case 1: Normal send where SSE hasn't delivered u1 yet -> marks busy optimistically.
+  postReply = Promise.withResolvers();
+  const send1 = clientCall("Action", { kind: "send", scope: "thread", id: "a", text: "hi" });
+  postReply.resolve({ status: 200, text: JSON.stringify({ id: "u1" }) });
+  await send1;
+  const sAfterSend1 = await clientCall("State");
+  assert.equal(sAfterSend1.conversation.busy, true);
+  assert.equal(sAfterSend1.conversation.phase, "working");
+
+  // Finish turn 1 via snapshot.
+  stream.cb({
+    id: stream.args.id,
+    kind: "event",
+    event: "snapshot",
+    data: JSON.stringify({ id: "a", bot_id: "a", busy: false, messages: [{ id: "u1", role: "user", text: "hi" }] }),
+  });
+
+  // Case 2: Ultra-fast turn finishes over SSE BEFORE POST /api/messages resolves -> must NOT re-latch busy=true.
+  postReply = Promise.withResolvers();
+  const send2 = clientCall("Action", { kind: "send", scope: "thread", id: "a", text: "fast" });
+  stream.cb({
+    id: stream.args.id,
+    kind: "event",
+    event: "snapshot",
+    data: JSON.stringify({
+      id: "a",
+      bot_id: "a",
+      busy: false,
+      messages: [
+        { id: "u1", role: "user", text: "hi" },
+        { id: "u2", role: "user", text: "fast" },
+        { id: "r2", role: "assistant", text: "done" },
+      ],
+    }),
+  });
+  postReply.resolve({ status: 200, text: JSON.stringify({ id: "u2" }) });
+  await send2;
+  const sAfterSend2 = await clientCall("State");
+  assert.equal(sAfterSend2.conversation.busy, false, "already-completed turn must not stay stuck busy");
 });

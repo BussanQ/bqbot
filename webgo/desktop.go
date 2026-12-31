@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"bqbot/internal/driver"
 	"bqbot/internal/service"
@@ -84,6 +85,9 @@ type webConversation struct {
 	Queued        int             `json:"queued"`
 	Answering     string          `json:"answering"`
 	ActiveMembers []string        `json:"active_members,omitempty"`
+	Phase         string          `json:"phase,omitempty"`
+	ActiveSince   time.Time       `json:"active_since,omitempty"`
+	ElapsedMs     *int64          `json:"elapsed_ms,omitempty"`
 	Closed        bool            `json:"closed"`
 }
 
@@ -112,7 +116,12 @@ func (d *Desktop) State() (json.RawMessage, error) {
 		t = a.thread(a.conversationID())
 	}
 	if t != nil {
-		c := &webConversation{ID: t.id, BotID: t.botID, RoomID: t.roomID, Messages: append([]store.Message{}, t.msgs...), Pending: t.pendingMessages, Busy: t.busy, Running: t.running, Queued: t.queued, Answering: t.answering}
+		c := &webConversation{ID: t.id, BotID: t.botID, RoomID: t.roomID, Messages: append([]store.Message{}, t.msgs...), Pending: t.pendingMessages, Busy: t.busy, Running: t.running, Queued: t.queued, Answering: t.answering, Phase: t.phase}
+		if t.busy && !t.activeSince.IsZero() {
+			c.ActiveSince = t.activeSince
+			ms := max(int64(0), time.Since(t.activeSince).Milliseconds())
+			c.ElapsedMs = &ms
+		}
 		for _, b := range a.bots {
 			if t.active[b.ID] {
 				c.ActiveMembers = append(c.ActiveMembers, b.ID)

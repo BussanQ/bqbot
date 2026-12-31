@@ -178,6 +178,11 @@ func (d *OpenAI) round(ctx context.Context, in TurnInput, messages []providerMes
 
 func readChatRound(ctx context.Context, stream io.Reader, calls *apiToolRound, hasTools bool, emit func(Event)) error {
 	finished := false
+	inThinking := false
+	hasNonEmptyRaw := func(raw json.RawMessage) bool {
+		s := strings.TrimSpace(string(raw))
+		return s != "" && s != "null" && s != `""` && s != "{}" && s != "[]"
+	}
 	consume := func(payload string) error {
 		if payload == "[DONE]" {
 			if calls != nil && len(calls.Calls) != 0 && !calls.Complete {
@@ -190,8 +195,10 @@ func readChatRound(ctx context.Context, stream io.Reader, calls *apiToolRound, h
 			Error   json.RawMessage `json:"error"`
 			Choices []struct {
 				Delta struct {
-					Content   string          `json:"content"`
-					ToolCalls json.RawMessage `json:"tool_calls"`
+					Content          string          `json:"content"`
+					ReasoningContent json.RawMessage `json:"reasoning_content"`
+					Reasoning        json.RawMessage `json:"reasoning"`
+					ToolCalls        json.RawMessage `json:"tool_calls"`
 				} `json:"delta"`
 				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
@@ -210,11 +217,19 @@ func readChatRound(ctx context.Context, stream io.Reader, calls *apiToolRound, h
 			if calls == nil || !hasTools {
 				return fmt.Errorf("%w: API tool calls are unsupported", ErrTurnFailed)
 			}
+			inThinking = false
 			if err := calls.add(c.Delta.ToolCalls); err != nil {
 				return err
 			}
 		}
+		if (hasNonEmptyRaw(c.Delta.ReasoningContent) || hasNonEmptyRaw(c.Delta.Reasoning)) && c.Delta.Content == "" {
+			if !inThinking {
+				inThinking = true
+				emit(Event{Kind: EvThinking})
+			}
+		}
 		if c.Delta.Content != "" {
+			inThinking = false
 			emit(Event{Kind: EvText, Text: c.Delta.Content})
 		}
 		if c.FinishReason != nil && *c.FinishReason != "" {

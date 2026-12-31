@@ -3,6 +3,8 @@ package harness
 import (
 	"bqbot/internal/store"
 	"slices"
+	"sort"
+	"time"
 )
 
 // FullSnapshot reconciles visible private chats and channels at
@@ -43,11 +45,25 @@ func (h *Harness) FullSnapshot() ([]Update, error) {
 		var queued []store.Message
 		queuedTurns := 0
 		running := 0
+		var activeSince, queueSince time.Time
+		phase := ""
+		var activeMembers []string
+		seenMember := map[string]bool{}
 		// Every room snapshot projection carries all partial replies, so consumers
 		// replacing a room transcript cannot lose another concurrent speaker.
 		for _, t := range h.running {
 			if t.roomID == room.ID {
 				running++
+				if t.bot.ID != "" && !seenMember[t.bot.ID] {
+					seenMember[t.bot.ID] = true
+					activeMembers = append(activeMembers, t.bot.ID)
+				}
+				if p := t.effectivePhase(false, ""); phaseRank(p) > phaseRank(phase) {
+					phase = p
+				}
+				if at := t.activeTime(); !at.IsZero() && (activeSince.IsZero() || at.Before(activeSince)) {
+					activeSince = at
+				}
 				if reply := t.visibleReply(); reply != nil {
 					allMessages = append(allMessages, *reply)
 				}
@@ -60,13 +76,24 @@ func (h *Harness) FullSnapshot() ([]Update, error) {
 			for _, t := range h.queues[b.ID] {
 				if t.roomID == room.ID {
 					queuedTurns++
+					if at := t.queueTime(); !at.IsZero() && (queueSince.IsZero() || at.Before(queueSince)) {
+						queueSince = at
+					}
 					if t.hasPublicInput() {
 						queued = append(queued, *clone(t.user))
 					}
 				}
 			}
 		}
-		u := Update{RoomID: room.ID, Room: &roomCopy, Sync: true, Sequence: h.sequence, Messages: allMessages, Running: running, Busy: running != 0 || queuedTurns > 0, Queued: queuedTurns, QueuedMessages: queued}
+		sort.Strings(activeMembers)
+		u := Update{RoomID: room.ID, Room: &roomCopy, Sync: true, Sequence: h.sequence, Messages: allMessages, Running: running, Busy: running != 0 || queuedTurns > 0, Queued: queuedTurns, QueuedMessages: queued, ActiveMembers: activeMembers}
+		if running > 0 {
+			u.Phase = phase
+			u.ActiveSince = activeSince
+		} else if queuedTurns > 0 {
+			u.Phase = PhaseQueued
+			u.ActiveSince = queueSince
+		}
 		// A channel can have several active speakers. Each active reply gets its own
 		// update so one speaker cannot overwrite another during reconciliation.
 		updates = append(updates, u)
@@ -79,6 +106,9 @@ func (h *Harness) FullSnapshot() ([]Update, error) {
 				v.Queued = queuedTurns
 				v.Busy = running != 0 || queuedTurns > 0
 				v.Running = running
+				v.Phase = u.Phase
+				v.ActiveSince = u.ActiveSince
+				v.ActiveMembers = slices.Clone(u.ActiveMembers)
 				updates = append(updates, v)
 			}
 		}
@@ -86,6 +116,10 @@ func (h *Harness) FullSnapshot() ([]Update, error) {
 	return updates, nil
 }
 func (h *Harness) snapshotWorkLocked(u *Update, match func(*turn) bool) {
+	var activeSince, queueSince time.Time
+	phase := ""
+	var activeMembers []string
+	seenMember := map[string]bool{}
 	for _, t := range h.running {
 		if !match(t) {
 			continue
@@ -93,6 +127,16 @@ func (h *Harness) snapshotWorkLocked(u *Update, match func(*turn) bool) {
 		u.ThreadID = t.thread.ID
 		u.Busy = true
 		u.ActiveMember = t.roomID != ""
+		if t.roomID != "" && t.bot.ID != "" && !seenMember[t.bot.ID] {
+			seenMember[t.bot.ID] = true
+			activeMembers = append(activeMembers, t.bot.ID)
+		}
+		if p := t.effectivePhase(false, ""); phaseRank(p) > phaseRank(phase) {
+			phase = p
+		}
+		if at := t.activeTime(); !at.IsZero() && (activeSince.IsZero() || at.Before(activeSince)) {
+			activeSince = at
+		}
 		u.Answering = t.askerName
 		u.Running++
 		if reply := t.visibleReply(); reply != nil {
@@ -116,16 +160,29 @@ func (h *Harness) snapshotWorkLocked(u *Update, match func(*turn) bool) {
 			if match(t) {
 				u.Busy = true
 				u.Queued++
+				if at := t.queueTime(); !at.IsZero() && (queueSince.IsZero() || at.Before(queueSince)) {
+					queueSince = at
+				}
 				if t.hasPublicInput() {
 					u.QueuedMessages = append(u.QueuedMessages, *clone(t.user))
 				}
 			}
 		}
 	}
+	sort.Strings(activeMembers)
+	u.ActiveMembers = activeMembers
+	if u.Running > 0 {
+		u.Phase = phase
+		u.ActiveSince = activeSince
+	} else if u.Queued > 0 {
+		u.Phase = PhaseQueued
+		u.ActiveSince = queueSince
+	}
 }
 
 // Delegations can need a human decision after the originating turn finishes.
 func (h *Harness) addDelegatedApprovalsLocked(u *Update, chat string) {
+	added := false
 	for _, t := range h.running {
 		if t.originChat != chat || t.thread.ID == chat || t.roomID != "" {
 			continue
@@ -134,7 +191,11 @@ func (h *Harness) addDelegatedApprovalsLocked(u *Update, chat string) {
 			req := p.request
 			req.Options = slices.Clone(req.Options)
 			u.Approvals = append(u.Approvals, req)
+			added = true
 		}
+	}
+	if added && u.Busy {
+		u.Phase = PhaseWaiting
 	}
 }
 

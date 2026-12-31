@@ -4,7 +4,59 @@ import (
 	"errors"
 	"sort"
 	"sync"
+	"time"
 )
+
+func phaseRank(phase string) int {
+	switch phase {
+	case PhaseWaiting:
+		return 6
+	case PhaseTool:
+		return 5
+	case PhaseResponding:
+		return 4
+	case PhaseThinking:
+		return 3
+	case PhaseWorking:
+		return 2
+	case PhaseQueued:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func (t *turn) effectivePhase(addedApproval bool, resolvedApproval string) string {
+	if addedApproval {
+		return PhaseWaiting
+	}
+	for id := range t.pending {
+		if id != resolvedApproval {
+			return PhaseWaiting
+		}
+	}
+	if t.phase != "" {
+		return t.phase
+	}
+	return PhaseWorking
+}
+
+func (t *turn) activeTime() time.Time {
+	if !t.startedAt.IsZero() {
+		return t.startedAt
+	}
+	return t.reply.At
+}
+
+func (t *turn) queueTime() time.Time {
+	if !t.queuedAt.IsZero() {
+		return t.queuedAt
+	}
+	if !t.user.At.IsZero() {
+		return t.user.At
+	}
+	return t.reply.At
+}
 
 // Each subscriber owns a bounded mailbox. A slow consumer disconnects and
 // recovers through FullSnapshot instead of retaining an unbounded event backlog.
@@ -97,7 +149,7 @@ func (h *Harness) Snapshot() []Update {
 	sort.Strings(ids)
 	for _, id := range ids {
 		t := h.running[id]
-		u := Update{RunID: t.reply.ID, BotID: t.bot.ID, ThreadID: t.thread.ID, RoomID: t.roomID, ActiveMember: t.roomID != "", Busy: true, Reply: t.visibleReply(), Queued: len(h.queues[t.bot.ID]), Answering: t.askerName}
+		u := Update{RunID: t.reply.ID, BotID: t.bot.ID, ThreadID: t.thread.ID, RoomID: t.roomID, ActiveMember: t.roomID != "", Busy: true, Reply: t.visibleReply(), Queued: len(h.queues[t.bot.ID]), Answering: t.askerName, Phase: t.effectivePhase(false, ""), ActiveSince: t.activeTime()}
 		out = append(out, u)
 		keys := make([]string, 0, len(t.pending))
 		for key := range t.pending {
@@ -113,6 +165,71 @@ func (h *Harness) Snapshot() []Update {
 		}
 	}
 	return out
+}
+
+func (h *Harness) fillScopeStatusLocked(u *Update, roomID, threadID string, subject *turn) {
+	u.Queued = 0
+	u.Running = 0
+	u.ActiveMember = false
+	match := func(other *turn) bool {
+		if roomID != "" {
+			return other.roomID == roomID
+		}
+		return other.roomID == "" && other.thread.ID == threadID
+	}
+	var activeSince, queueSince time.Time
+	phase := ""
+	var activeMembers []string
+	seenMember := map[string]bool{}
+	for _, q := range h.queues {
+		for _, queued := range q {
+			if match(queued) {
+				u.Queued++
+				if at := queued.queueTime(); !at.IsZero() && (queueSince.IsZero() || at.Before(queueSince)) {
+					queueSince = at
+				}
+			}
+		}
+	}
+	u.Busy = u.Queued > 0
+	for _, active := range h.running {
+		if match(active) {
+			u.Busy = true
+			u.Running++
+			if roomID != "" {
+				if subject != nil && active.bot.ID == subject.bot.ID {
+					u.ActiveMember = true
+				}
+				if active.bot.ID != "" && !seenMember[active.bot.ID] {
+					seenMember[active.bot.ID] = true
+					activeMembers = append(activeMembers, active.bot.ID)
+				}
+			}
+			resolved := ""
+			if subject != nil && active == subject {
+				resolved = u.ResolvedApproval
+			}
+			p := active.effectivePhase(subject != nil && active == subject && u.Approval != nil, resolved)
+			if phaseRank(p) > phaseRank(phase) {
+				phase = p
+			}
+			if at := active.activeTime(); !at.IsZero() && (activeSince.IsZero() || at.Before(activeSince)) {
+				activeSince = at
+			}
+		}
+	}
+	sort.Strings(activeMembers)
+	u.ActiveMembers = activeMembers
+	if u.Running > 0 {
+		u.Phase = phase
+		u.ActiveSince = activeSince
+	} else if u.Queued > 0 {
+		u.Phase = PhaseQueued
+		u.ActiveSince = queueSince
+	} else {
+		u.Phase = ""
+		u.ActiveSince = time.Time{}
+	}
 }
 
 // publishLocked persists the full thread event before broadcasting its scoped
@@ -136,30 +253,7 @@ func (h *Harness) publishLocked(t *turn, u Update) error {
 	}
 	u.ThreadID = t.thread.ID
 	u.RoomID = t.roomID
-	u.Queued = 0
-	match := func(other *turn) bool {
-		if t.roomID != "" {
-			return other.roomID == t.roomID
-		}
-		return other.thread.ID == t.thread.ID
-	}
-	for _, q := range h.queues {
-		for _, queued := range q {
-			if match(queued) {
-				u.Queued++
-			}
-		}
-	}
-	u.Busy = u.Queued > 0
-	for _, active := range h.running {
-		if match(active) {
-			u.Busy = true
-			u.Running++
-			if t.roomID != "" && active.bot.ID == t.bot.ID {
-				u.ActiveMember = true
-			}
-		}
-	}
+	h.fillScopeStatusLocked(&u, t.roomID, t.thread.ID, t)
 	u.Answering = t.askerName
 	if u.Err != nil {
 		u.Error = u.Err.Error()
@@ -244,6 +338,9 @@ func copyUpdate(u Update) Update {
 		a := *u.Approval
 		a.Options = append([]string(nil), a.Options...)
 		u.Approval = &a
+	}
+	if u.ActiveMembers != nil {
+		u.ActiveMembers = append([]string(nil), u.ActiveMembers...)
 	}
 	return u
 }

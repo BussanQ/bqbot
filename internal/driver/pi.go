@@ -128,10 +128,11 @@ type piLine struct {
 }
 
 type piParser struct {
-	emit     func(Event)
-	sawDelta bool // text deltas came for the assistant message in progress
-	lastErr  string
-	settled  bool
+	emit       func(Event)
+	sawDelta   bool // text deltas came for the assistant message in progress
+	inThinking bool
+	lastErr    string
+	settled    bool
 }
 
 func (p *piParser) line(b []byte) error {
@@ -147,11 +148,18 @@ func (p *piParser) line(b []byte) error {
 	case "message_start":
 		if m.Message != nil && m.Message.Role == "assistant" {
 			p.sawDelta = false
+			p.inThinking = false
 		}
 	case "message_update":
-		if u := m.Update; u != nil && u.Type == "text_delta" && u.Delta != "" {
-			p.sawDelta = true
-			p.emit(Event{Kind: EvText, Text: u.Delta})
+		if u := m.Update; u != nil {
+			if (u.Type == "thinking_start" || u.Type == "thinking_delta") && !p.inThinking {
+				p.inThinking = true
+				p.emit(Event{Kind: EvThinking})
+			} else if u.Type == "text_delta" && u.Delta != "" {
+				p.inThinking = false
+				p.sawDelta = true
+				p.emit(Event{Kind: EvText, Text: u.Delta})
+			}
 		}
 	case "message_end":
 		msg := m.Message
@@ -185,6 +193,7 @@ func (p *piParser) line(b []byte) error {
 		}
 		p.emit(Event{Kind: EvBreak})
 	case "tool_execution_start":
+		p.inThinking = false
 		p.emit(Event{Kind: EvTool, ToolID: m.ToolCallID, Text: toolLabel(m.ToolName, m.Args)})
 	case "tool_execution_update":
 		output, _ := MCPToolText(m.PartialResult)

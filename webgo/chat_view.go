@@ -37,6 +37,8 @@ type thread struct {
 	approvals   map[string]*approvalCard
 	sendMode    string
 	answering   string
+	phase       string
+	activeSince time.Time
 	draft       string
 	list        ui.ListState
 	unread      int // replies that came while another bot was shown
@@ -251,6 +253,10 @@ func (a *app) fold(u harness.Update) {
 			t.lives[m.ID] = &m
 		}
 		t.msgs, t.live, t.busy, t.answering, t.queued = u.Messages, u.Reply, u.Busy, u.Answering, u.Queued
+		t.phase, t.activeSince = u.Phase, u.ActiveSince
+		if !t.busy {
+			t.phase, t.activeSince = "", time.Time{}
+		}
 		t.approvals = map[string]*approvalCard{}
 		for _, req := range u.Approvals {
 			issuer := req.BotID
@@ -303,6 +309,10 @@ func (a *app) fold(u harness.Update) {
 			}
 		}
 		t.busy, t.live, t.answering = u.Busy, nil, ""
+		t.phase, t.activeSince = u.Phase, u.ActiveSince
+		if !t.busy {
+			t.phase, t.activeSince = "", time.Time{}
+		}
 		if u.Reply != nil && (u.Reply.Text != "" || len(u.Reply.Tools) > 0) {
 			t.add(*u.Reply)
 			if id != a.conversationID() {
@@ -328,6 +338,10 @@ func (a *app) fold(u harness.Update) {
 		t.lives[u.Reply.ID] = u.Reply
 	}
 	t.answering = u.Answering
+	t.phase, t.activeSince = u.Phase, u.ActiveSince
+	if !t.busy {
+		t.phase, t.activeSince = "", time.Time{}
+	}
 }
 
 // add appends m unless the thread has it: a thread loaded after the
@@ -369,6 +383,12 @@ func (a *app) sendReply(b store.Bot, t *thread, text, replyTo string) bool {
 	t.pendingMessages = append(t.pendingMessages, m)
 	t.attachments = nil
 	t.busy = true
+	if t.phase == "" {
+		t.phase = harness.PhaseWorking
+	}
+	if t.activeSince.IsZero() {
+		t.activeSince = time.Now()
+	}
 	// Establish a sequence after admission so an earlier connection snapshot
 	// cannot replace this optimistic message while SSE callbacks are queued.
 	if updates, err := a.api.Snapshot(); err == nil {

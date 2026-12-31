@@ -62,7 +62,7 @@ func TestPairedClientsShareWorkspace(t *testing.T) {
 		return w
 	}
 	// The hosted client runs the very same JS modules as the desktop / mobile assets.
-	for _, name := range []string{"start.js", "client.js", "app.js", "webview-compat.js"} {
+	for _, name := range []string{"start.js", "client.js", "app.js", "turn-status.js", "webview-compat.js"} {
 		script, err := fs.ReadFile(web.Assets, name)
 		if err != nil || !bytes.Equal(call("GET", "/"+name, nil, 200).Body.Bytes(), script) {
 			t.Fatalf("missing or different hosted module %s", name)
@@ -400,7 +400,8 @@ func TestPairedClientsConversationSSEStreaming(t *testing.T) {
 	// Wait past the 150ms WriteTimeout before sending a message to prove SetWriteDeadline cleared it over HTTP/2.
 	time.Sleep(220 * time.Millisecond)
 
-	// 2. Submit a message and verify live deltas stream BEFORE the turn finishes.
+	// 2. Submit a message and verify live phases + deltas stream BEFORE the turn finishes,
+	// without leaking private tool labels/outputs.
 	sendReq, _ := http.NewRequest("POST", ts.URL+"/api/messages?scope=thread&id="+bot.ID+"&bot="+bot.ID, strings.NewReader(`{"text":"你好"}`))
 	sendReq.Header.Set("Origin", "https://chat.example")
 	sendReq.Header.Set("Content-Type", "application/json")
@@ -415,10 +416,51 @@ func TestPairedClientsConversationSSEStreaming(t *testing.T) {
 	}
 
 	<-drv.started
+	// Verify REST /api/conversation exposes status fields while keeping ETag stable for 304.
+	restPath := ts.URL + "/api/conversation?scope=thread&id=" + bot.ID + "&bot=" + bot.ID
+	restReq1, _ := http.NewRequest("GET", restPath, nil)
+	restReq1.Header.Set("Origin", "https://chat.example")
+	restReq1.Header.Set("Authorization", "Bearer "+token)
+	restResp1, err := client.Do(restReq1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restView struct {
+		Busy        bool      `json:"busy"`
+		Phase       string    `json:"phase"`
+		ActiveSince time.Time `json:"active_since"`
+		ElapsedMs   *int64    `json:"elapsed_ms"`
+	}
+	if err := json.NewDecoder(restResp1.Body).Decode(&restView); err != nil {
+		restResp1.Body.Close()
+		t.Fatal(err)
+	}
+	restETag := restResp1.Header.Get("ETag")
+	restResp1.Body.Close()
+	if !restView.Busy || restView.Phase == "" || restView.ActiveSince.IsZero() || restView.ElapsedMs == nil || restETag == "" {
+		t.Fatalf("unexpected busy REST conversation view: %+v etag=%q", restView, restETag)
+	}
+	time.Sleep(15 * time.Millisecond)
+	restReq2, _ := http.NewRequest("GET", restPath, nil)
+	restReq2.Header.Set("Origin", "https://chat.example")
+	restReq2.Header.Set("Authorization", "Bearer "+token)
+	restReq2.Header.Set("If-None-Match", restETag)
+	restResp2, err := client.Do(restReq2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restResp2.Body.Close()
+	if restResp2.StatusCode != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified on unchanged busy conversation, got %d", restResp2.StatusCode)
+	}
+
 	drv.chunks <- "流式"
 	// Wait until we receive the first streamed text before pushing the second chunk.
 	var accumulated strings.Builder
 	var sawDelta bool
+	seenPhases := map[string]bool{}
+	var sawActiveSince bool
+	var sawElapsedMs bool
 	readUntilText := func(want string) {
 		t.Helper()
 		for accumulated.String() != want {
@@ -430,12 +472,24 @@ func TestPairedClientsConversationSSEStreaming(t *testing.T) {
 				continue
 			}
 			var u struct {
-				Reply      *store.Message `json:"reply"`
-				ReplyID    string         `json:"reply_id"`
-				ReplyDelta string         `json:"reply_delta"`
+				Phase       string         `json:"phase"`
+				ActiveSince time.Time      `json:"active_since"`
+				ElapsedMs   *int64         `json:"elapsed_ms"`
+				Reply       *store.Message `json:"reply"`
+				ReplyID     string         `json:"reply_id"`
+				ReplyDelta  string         `json:"reply_delta"`
 			}
 			if err := json.Unmarshal([]byte(f.data), &u); err != nil {
 				t.Fatal(err)
+			}
+			if u.Phase != "" {
+				seenPhases[u.Phase] = true
+			}
+			if !u.ActiveSince.IsZero() {
+				sawActiveSince = true
+			}
+			if u.ElapsedMs != nil {
+				sawElapsedMs = true
 			}
 			if u.Reply != nil {
 				accumulated.Reset()
@@ -452,6 +506,9 @@ func TestPairedClientsConversationSSEStreaming(t *testing.T) {
 	readUntilText("流式输出")
 	if !sawDelta {
 		t.Fatal("expected incremental reply_delta frames instead of resending full reply text")
+	}
+	if !seenPhases["tool"] || !seenPhases["thinking"] || !seenPhases["responding"] || !sawActiveSince || !sawElapsedMs {
+		t.Fatalf("missing status metadata in SSE stream: phases=%v activeSince=%v elapsedMs=%v", seenPhases, sawActiveSince, sawElapsedMs)
 	}
 
 	// 3. Finishing the turn emits an authoritative final snapshot with busy=false.
@@ -494,4 +551,142 @@ func TestPairedClientsConversationSSEStreaming(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("SSE stream stayed open after Revoke")
 	}
+}
+
+func TestPairedClientsBusyRoomMessagePreservesActiveStatus(t *testing.T) {
+	drv := &steppedStreamDriver{
+		started: make(chan struct{}, 4),
+		chunks:  make(chan string, 8),
+		finish:  make(chan struct{}),
+	}
+	server, api, _ := newTestService(t, drv)
+	bot := mustSave(t, api, "member")
+	room := store.Room{ID: "busy-room", Name: "Busy Room", Members: []string{bot.ID}, LeadID: bot.ID}
+	if err := api.SaveRoom(room); err != nil {
+		t.Fatal(err)
+	}
+	g, err := remote.Listen(remoteBackend{api, server}, "127.0.0.1:0", "https://chat.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = "chat.example"
+		g.ServeHTTP(w, r)
+	}))
+	ts.StartTLS()
+	defer ts.Close()
+
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	code, err := g.PairCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairReq, _ := http.NewRequest("POST", ts.URL+"/pair", strings.NewReader(`{"code":"`+code+`","native":true}`))
+	pairReq.Header.Set("Origin", "https://chat.example")
+	pairReq.Header.Set("Content-Type", "application/json")
+	pairResp, err := client.Do(pairReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paired struct {
+		Token string `json:"device_token"`
+	}
+	if err := json.NewDecoder(pairResp.Body).Decode(&paired); err != nil || len(paired.Token) != 64 {
+		pairResp.Body.Close()
+		t.Fatal("pair failed")
+	}
+	pairResp.Body.Close()
+
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	defer streamCancel()
+	sseReq, _ := http.NewRequestWithContext(streamCtx, "GET", ts.URL+"/api/conversation/events?scope=room&id="+room.ID, nil)
+	sseReq.Header.Set("Origin", "https://chat.example")
+	sseReq.Header.Set("Authorization", "Bearer "+paired.Token)
+	sseResp, err := client.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+	frames := readSSEFrames(t, bufio.NewScanner(sseResp.Body))
+	nextFrame := func() sseFrame {
+		t.Helper()
+		select {
+		case f, ok := <-frames:
+			if !ok {
+				t.Fatal("SSE closed unexpectedly")
+			}
+			return f
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for SSE frame")
+			return sseFrame{}
+		}
+	}
+	if f := nextFrame(); f.event != "snapshot" {
+		t.Fatalf("expected initial snapshot, got %+v", f)
+	}
+
+	postRoom := func(body string) string {
+		t.Helper()
+		req, _ := http.NewRequest("POST", ts.URL+"/api/messages?scope=room&id="+room.ID, strings.NewReader(body))
+		req.Header.Set("Origin", "https://chat.example")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+paired.Token)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("room send status = %d", resp.StatusCode)
+		}
+		var out struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.ID
+	}
+
+	postRoom(`{"text":"第一条"}`)
+	<-drv.started
+	drv.chunks <- "处理中"
+	// Wait until the first reply is streaming over SSE.
+	for {
+		f := nextFrame()
+		if f.event == "update" && strings.Contains(f.data, "处理中") {
+			break
+		}
+	}
+
+	// Send a second queued room message while the first reply is still active.
+	secondID := postRoom(`{"text":"第二条","mode":"queue"}`)
+	for {
+		f := nextFrame()
+		if f.event != "update" {
+			continue
+		}
+		var u struct {
+			Busy          bool           `json:"busy"`
+			Running       int            `json:"running"`
+			Phase         string         `json:"phase"`
+			ActiveMembers []string       `json:"active_members"`
+			ActiveSince   time.Time      `json:"active_since"`
+			User          *store.Message `json:"user"`
+		}
+		if err := json.Unmarshal([]byte(f.data), &u); err != nil {
+			t.Fatal(err)
+		}
+		if u.User != nil && u.User.ID == secondID {
+			if !u.Busy || u.Running < 1 || u.Phase == "" || u.ActiveSince.IsZero() || len(u.ActiveMembers) != 1 || u.ActiveMembers[0] != bot.ID {
+				t.Fatalf("busy room user update dropped live status: %s", f.data)
+			}
+			break
+		}
+	}
+
+	close(drv.chunks)
+	close(drv.finish)
 }

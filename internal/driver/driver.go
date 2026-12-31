@@ -26,6 +26,8 @@ const (
 	EvText EventKind = "text"
 	// EvBreak ends a block of the reply: text after it starts a new paragraph.
 	EvBreak EventKind = "break"
+	// EvThinking indicates the model is actively reasoning or thinking.
+	EvThinking EventKind = "thinking"
 	// EvTool is a tool the agent started; Text describes it.
 	EvTool EventKind = "tool"
 	// EvToolResult replaces the preview for a call; EvToolDelta appends to it.

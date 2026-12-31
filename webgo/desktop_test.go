@@ -1,6 +1,7 @@
 package webgo
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"strings"
@@ -158,7 +159,7 @@ func TestDesktopWorkDir(t *testing.T) {
 
 func TestWebFrontendAssets(t *testing.T) {
 	for _, name := range []string{
-		"index.html", "start.js", "app.js", "client.js", "webview-compat.js", "style.css", "welcome.png",
+		"index.html", "start.js", "app.js", "client.js", "turn-status.js", "webview-compat.js", "style.css", "welcome.png",
 		"markdown.js", "chat-math.js", "chat-media.js", "vendor/chat-format.js", "vendor/chat-format-LICENSES.txt",
 	} {
 		data, err := fs.ReadFile(web.Assets, name)
@@ -169,5 +170,65 @@ func TestWebFrontendAssets(t *testing.T) {
 	data, _ := fs.ReadFile(web.Assets, "index.html")
 	if !strings.Contains(string(data), "Content-Security-Policy") || !strings.Contains(string(data), "connect-src 'none'") {
 		t.Fatal("frontend must not connect directly to the authenticated service")
+	}
+}
+
+type desktopStatusDriver struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (d *desktopStatusDriver) Name() string   { return "status-test" }
+func (d *desktopStatusDriver) Binary() string { return "" }
+func (d *desktopStatusDriver) Run(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
+	emit(driver.Event{Kind: driver.EvThinking})
+	close(d.started)
+	select {
+	case <-d.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	emit(driver.Event{Kind: driver.EvText, Text: "好了"})
+	return nil
+}
+
+func TestDesktopTurnStatus(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drv := &desktopStatusDriver{started: make(chan struct{}), release: make(chan struct{})}
+	h := harness.New(st, drv)
+	server, err := service.Listen(h, "127.0.0.1:0")
+	if err != nil {
+		h.Close()
+		t.Fatal(err)
+	}
+	d, err := newDesktop(service.NewClient(server.URL, server.Token))
+	if err != nil {
+		server.Close()
+		h.Close()
+		t.Fatal(err)
+	}
+	d.start(nil)
+	t.Cleanup(func() { d.close(); server.Close(); h.Close() })
+
+	desktopAction(t, d, WebAction{Kind: "save-bot", Bot: store.Bot{ID: "ada", Name: "Ada", Engine: "status-test"}})
+	desktopAction(t, d, WebAction{Kind: "send", ID: "ada", Text: "你好"})
+	<-drv.started
+
+	busy := waitDesktop(t, d, func(s webState) bool {
+		return s.Conversation != nil && s.Conversation.Busy && s.Conversation.Phase == harness.PhaseThinking
+	})
+	if busy.Conversation.ActiveSince.IsZero() || busy.Conversation.ElapsedMs == nil {
+		t.Fatalf("expected active_since and elapsed_ms while busy, got %+v", busy.Conversation)
+	}
+
+	close(drv.release)
+	idle := waitDesktop(t, d, func(s webState) bool {
+		return s.Conversation != nil && !s.Conversation.Busy && len(s.Conversation.Messages) == 2
+	})
+	if idle.Conversation.Phase != "" || !idle.Conversation.ActiveSince.IsZero() || idle.Conversation.ElapsedMs != nil {
+		t.Fatalf("expected cleared status after completion, got %+v", idle.Conversation)
 	}
 }

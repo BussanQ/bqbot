@@ -258,14 +258,22 @@ function applyStreamUpdate(choice, u) {
   if (historyPage?.choice === choice) {
     historyPage = { ...historyPage, rows };
   }
+  const busy = !!u.busy;
   liveConversation = {
     ...liveConversation,
     messages: rows,
     pending,
-    busy: !!u.busy,
+    busy,
     running: u.running ?? liveConversation.running ?? 0,
     queued: u.queued ?? liveConversation.queued ?? 0,
-    active_replies: [...active],
+    active_replies: busy ? [...active] : [],
+    active_members: busy && Array.isArray(u.active_members) ? u.active_members : [],
+    answering: busy ? (u.answering || "") : "",
+    phase: busy ? (u.phase || liveConversation.phase || "") : "",
+    active_since: busy ? (u.active_since || liveConversation.active_since || "") : "",
+    elapsed_ms: busy
+      ? (typeof u.elapsed_ms === "number" ? u.elapsed_ms : liveConversation.elapsed_ms)
+      : undefined,
   };
   if (u.error) {
     streamError = u.error;
@@ -619,6 +627,18 @@ async function action(v) {
       });
       if (version === generation && authenticated) {
         if (canUseStream()) {
+          const alreadyObserved = !!res?.id && (
+            liveConversation?.messages?.some((m) => m.id === res.id) ||
+            liveConversation?.pending?.some((m) => m.id === res.id)
+          );
+          if (res?.id && !alreadyObserved && liveConversation && liveChoice?.scope === to.scope && liveChoice?.id === to.id && !liveConversation.busy) {
+            liveConversation = {
+              ...liveConversation,
+              busy: true,
+              running: Math.max(1, liveConversation.running || 0),
+              phase: liveConversation.phase || "working",
+            };
+          }
           if (!activeStream && selected) {
             streamBackoffMs = STREAM_BACKOFF_MIN_MS;
             openConversationStream(selected, generation);

@@ -222,7 +222,9 @@ func (h *Harness) SubmitRoom(id string, in ChatInput) (store.Message, error) {
 	}
 	// Publish exactly one shared user entry; execution/queues refer to its ID.
 	h.sequence++
-	h.broadcastLocked(Update{Sequence: h.sequence, RoomID: id, User: clone(user)})
+	shared := Update{Sequence: h.sequence, RoomID: id, User: clone(user)}
+	h.fillScopeStatusLocked(&shared, id, "", nil)
+	h.broadcastLocked(shared)
 	for _, t := range turns {
 		if err = h.enqueueLocked(t); err != nil {
 			return user, err

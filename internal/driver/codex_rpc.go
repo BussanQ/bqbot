@@ -131,10 +131,18 @@ func (d *Codex) runRPC(ctx context.Context, in TurnInput, emit func(Event)) erro
 	}
 	streamed := map[string]bool{}
 	lastTextItem := ""
+	inThinking := false
+	emitThinking := func() {
+		if !inThinking {
+			inThinking = true
+			emit(Event{Kind: EvThinking})
+		}
+	}
 	emitText := func(id, value string) {
 		if value == "" {
 			return
 		}
+		inThinking = false
 		if lastTextItem != id {
 			emit(Event{Kind: EvBreak})
 			lastTextItem = id
@@ -323,6 +331,8 @@ func (d *Codex) runRPC(ctx context.Context, in TurnInput, emit func(Event)) erro
 				// succeeds, or a rejected continuation could replace the saved cursor.
 			case "turn/started":
 				turnID = p.Turn.ID
+			case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+				emitThinking()
 			case "item/agentMessage/delta":
 				streamed[p.ItemID] = true
 				emitText(p.ItemID, p.Delta)
@@ -332,9 +342,12 @@ func (d *Codex) runRPC(ctx context.Context, in TurnInput, emit func(Event)) erro
 				}
 			case "item/started", "item/completed":
 				done := m.Method == "item/completed"
-				if p.Item.Type == "agentMessage" && done && !streamed[p.Item.ID] {
+				if p.Item.Type == "reasoning" && !done {
+					emitThinking()
+				} else if p.Item.Type == "agentMessage" && done && !streamed[p.Item.ID] {
 					emitText(p.Item.ID, p.Item.Text)
 				} else if event, ok := p.Item.toolEvent(done); ok {
+					inThinking = false
 					emit(event)
 				}
 			case "error":

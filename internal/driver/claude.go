@@ -110,6 +110,9 @@ type claudeLine struct {
 	IsReplay  bool   `json:"isReplay"`
 	Event     *struct {
 		Type  string `json:"type"`
+		Block *struct {
+			Type string `json:"type"`
+		} `json:"content_block"`
 		Delta *struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -133,11 +136,19 @@ type claudeLine struct {
 }
 
 type claudeParser struct {
-	emit     func(Event)
-	sawDelta bool // text deltas came for the assistant message in progress
-	sawText  bool
-	sawTool  bool
-	done     bool
+	emit       func(Event)
+	sawDelta   bool // text deltas came for the assistant message in progress
+	sawText    bool
+	sawTool    bool
+	inThinking bool
+	done       bool
+}
+
+func (p *claudeParser) emitThinking() {
+	if !p.inThinking {
+		p.inThinking = true
+		p.emit(Event{Kind: EvThinking})
+	}
 }
 
 func (p *claudeParser) line(b []byte) error {
@@ -151,9 +162,19 @@ func (p *claudeParser) line(b []byte) error {
 			p.emit(Event{Kind: EvSession, Cursor: m.SessionID})
 		}
 	case "stream_event":
-		if e := m.Event; e != nil && e.Type == "content_block_delta" && e.Delta != nil && e.Delta.Type == "text_delta" {
-			p.sawDelta, p.sawText = true, true
-			p.emit(Event{Kind: EvText, Text: e.Delta.Text})
+		if e := m.Event; e != nil {
+			if e.Type == "content_block_start" && e.Block != nil && (e.Block.Type == "thinking" || e.Block.Type == "redacted_thinking") {
+				p.emitThinking()
+			} else if e.Type == "content_block_delta" && e.Delta != nil {
+				switch e.Delta.Type {
+				case "thinking_delta":
+					p.emitThinking()
+				case "text_delta":
+					p.inThinking = false
+					p.sawDelta, p.sawText = true, true
+					p.emit(Event{Kind: EvText, Text: e.Delta.Text})
+				}
+			}
 		}
 	case "assistant":
 		if m.Message == nil {
@@ -163,10 +184,12 @@ func (p *claudeParser) line(b []byte) error {
 			switch c.Type {
 			case "text":
 				if !p.sawDelta && c.Text != "" {
+					p.inThinking = false
 					p.sawText = true
 					p.emit(Event{Kind: EvText, Text: c.Text})
 				}
 			case "tool_use":
+				p.inThinking = false
 				p.sawTool = true
 				p.emit(Event{Kind: EvTool, ToolID: c.ID, Text: toolLabel(c.Name, c.Input)})
 			}

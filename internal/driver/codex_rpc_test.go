@@ -144,6 +144,8 @@ func TestCodexRPCSubprocess(t *testing.T) {
 			}
 		}
 	}
+	notify("item/started", map[string]any{"threadId": "t1", "item": map[string]any{"id": "r1", "type": "reasoning"}})
+	notify("item/reasoning/summaryTextDelta", map[string]any{"threadId": "t1", "turnId": "turn1", "itemId": "r1", "delta": "thinking"})
 	notify("item/started", map[string]any{"threadId": "t1", "item": map[string]any{"id": "cmd1", "type": "commandExecution", "command": "ls"}})
 	notify("item/commandExecution/outputDelta", map[string]any{"threadId": "t1", "turnId": "turn1", "itemId": "cmd1", "delta": "README.md\n"})
 	notify("item/completed", map[string]any{"threadId": "t1", "item": map[string]any{"id": "cmd1", "type": "commandExecution", "command": "ls", "status": "completed", "aggregatedOutput": "README.md\nweb/\n", "exitCode": 0}})
@@ -212,6 +214,7 @@ func TestCodexRPCStreamingAndConfig(t *testing.T) {
 		t.Fatalf("text=%q", text(events))
 	}
 	if !slices.Contains(events, Event{Kind: EvSession, Cursor: "t1"}) ||
+		!slices.Contains(events, Event{Kind: EvThinking}) ||
 		!slices.Contains(events, Event{Kind: EvTool, ToolID: "cmd1", Text: "shell: ls"}) ||
 		!slices.Contains(events, Event{Kind: EvToolDelta, ToolID: "cmd1", Output: "README.md\n"}) ||
 		!slices.Contains(events, Event{Kind: EvToolResult, ToolID: "cmd1", Text: "shell: ls", Status: ToolCompleted, Output: "README.md\nweb/\n"}) ||

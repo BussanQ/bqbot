@@ -371,6 +371,13 @@ func (a *app) foldRoom(u harness.Update) {
 		t.lives, t.active, t.sequences = map[string]*store.Message{}, map[string]bool{}, map[string]uint64{}
 		t.approvals = map[string]*approvalCard{}
 		t.busy, t.queued, t.running = u.Busy || u.Queued > 0, u.Queued, u.Running
+		t.phase, t.activeSince = u.Phase, u.ActiveSince
+		if !t.busy {
+			t.phase, t.activeSince = "", time.Time{}
+		}
+		for _, id := range u.ActiveMembers {
+			t.active[id] = true
+		}
 		t.pendingMessages = u.QueuedMessages
 		return
 	}
@@ -482,9 +489,11 @@ func (a *app) foldRoom(u harness.Update) {
 			return false
 		})
 	}
-	t.queued = u.Queued
+	t.queued, t.running = u.Queued, u.Running
+	t.phase, t.activeSince = u.Phase, u.ActiveSince
 	if !t.busy {
 		t.pendingMessages = nil
+		t.phase, t.activeSince = "", time.Time{}
 	}
 	if u.Error != "" {
 		a.status = u.Error

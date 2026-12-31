@@ -12,6 +12,7 @@ import { createTeamUI } from "./team.js";
 import { createVoiceUI } from "./voice.js";
 import { computerOverview, createComputerUI, openPhoneComputer } from "./computer.js";
 import { agentName, bindChatFields, canSteer, chatFields, hasTools, renderAgentDirectory } from "./agents.js";
+import { createTurnStatusTracker, headerStatusText, turnStatusText } from "./turn-status.js";
 
 const paths = {
   file: "M6 3h8l4 4v14H6zM14 3v5h4",
@@ -67,6 +68,7 @@ const paths = {
   route: "M6 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4M18 17a2 2 0 1 0 0 4 2 2 0 0 0 0-4M6 7v4a4 4 0 0 0 4 4h4a4 4 0 0 1 4 2",
   next: "m10 6 6 6-6 6",
   trash: "M4 7h16M10 11v6M14 11v6M6 7l1 14h10l1-14M9 7V4h6v3",
+  activity: "M2 12h4l3-8 6 16 3-8h4",
 };
 const icon = (name) =>
   `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name] || paths.chat}"/></svg>`;
@@ -143,6 +145,14 @@ const drafts = new Map(),
   replyDrafts = new Map(),
   imageDrafts = new Map(),
   sending = new Set();
+const turnStatus = createTurnStatusTracker();
+let statusTickTimer = null;
+function stopStatusTimer() {
+  if (statusTickTimer !== null) {
+    clearTimeout(statusTickTimer);
+    statusTickTimer = null;
+  }
+}
 const botByID = (id) => (state.bots || []).find((b) => b.id === id) ||
   (Object.prototype.hasOwnProperty.call(state.member_names || {}, id) ? {id, name:state.member_names[id]} : undefined);
 const currentBot = () => botByID(state.conversation?.bot_id || state.selected);
@@ -252,7 +262,7 @@ function updateJumpButton() {
 function bottom() {
   const c = state.conversation;
   messageScroll.scrollTop =
-    c?.messages?.length || c?.pending?.length || c?.busy ? messageScroll.scrollHeight : 0;
+    c?.messages?.length || c?.pending?.length || c?.busy || sending.has(conversationKey) ? messageScroll.scrollHeight : 0;
   hideJumpButton();
 }
 function resizeDraft() {
@@ -362,8 +372,12 @@ function renderHeader() {
   button.setAttribute("aria-label", `${title} · ${label}`);
   $("conversation-avatar").innerHTML = r ? `<span class="avatar">${icon("hash")}</span>` : avatar(b);
   $("conversation-name").textContent = title;
-  const status = c.loading ? "加载中…" : waitingForUser(c) || (c.busy ? (c.running > 1 ? `同时处理 ${c.running} 项任务` : r ? "讨论中" : "正在回复") :
-    missingCLI ? "未检测到 CLI" : "");
+  const status = headerStatusText(c, {
+    room: !!r,
+    sending: sending.has(conversationKey),
+    waiting: waitingForUser(c),
+    missingCLI,
+  });
   $("conversation-status").textContent = status;
   $("conversation-status").hidden = !status;
 }
@@ -371,7 +385,7 @@ function renderWelcome() {
   const c = state.conversation,
     b = currentBot(),
     r = currentRoom();
-  const empty = !(c?.loading || c?.messages?.length || c?.pending?.length || c?.busy);
+  const empty = !(c?.loading || c?.messages?.length || c?.pending?.length || c?.busy || sending.has(conversationKey));
   const emptyState = $("welcome-empty");
   if (c && emptyState.firstChild) emptyState.replaceChildren();
   $("welcome").hidden = !empty;
@@ -417,26 +431,66 @@ function messageHTML(m, active, ref) {
   const b = botByID(m.bot_id) || { name: author };
   const destination = m.to_bot_id ? `<small class="handoff-to">转给 ${esc(botByID(m.to_bot_id)?.name || m.to_bot_id)}</small>` : "";
   const quote = ref ? `<button class="message-quote" data-jump-message="${esc(ref.id)}" title="查看原消息"><strong>${esc(ref.author || "你")}</strong><span>${esc(ref.text)}</span></button>` : "";
+  const emptyLive = active && !m.text && !m.attachments?.length && !m.tools?.length;
   const reply = !state.conversation?.closed && (m.text || m.attachments?.length || m.tools?.length)
     ? `<button class="icon-button" data-reply-message="${esc(m.id)}" aria-label="回复这条消息" title="回复这条消息">${icon("reply")}</button>` : "";
-  const speak = m.role === "assistant" ? `<button class="icon-button" data-speak-message="${esc(m.id)}" aria-label="朗读回复" title="朗读回复">${icon("sound")}</button>` : "";
+  const copy = emptyLive ? "" : `<button class="icon-button" data-copy-message="${esc(m.id)}" aria-label="复制消息" title="复制消息">${icon("copy")}</button>`;
+  const speak = m.role === "assistant" && !emptyLive ? `<button class="icon-button" data-speak-message="${esc(m.id)}" aria-label="朗读回复" title="朗读回复">${icon("sound")}</button>` : "";
   const inlineImages = new Set();
   const stop = active ? `<button class="icon-button" data-stop-run="${esc(m.id)}" aria-label="停止这项任务" title="停止这项任务">${icon("stop")}</button>` : "";
   const content = markdown(m.text, {attachments: m.attachments, loadedImages: chatMedia.loadedImages, inlineImages});
+  const pendingBody = emptyLive ? `<div class="message-working"><span class="typing-icon" aria-hidden="true">${icon("activity")}</span><span>处理中…</span></div>` : "";
   return `<div class="message-content">
     <div class="message-heading">
       ${human ? `<span class="avatar">${icon("user")}</span>` : avatar(b)}
       <strong>${esc(author)}</strong>${destination}<time>${time(m.at)}</time>
-      <div class="message-actions">${stop}${reply}<button class="icon-button" data-copy-message="${esc(m.id)}" aria-label="复制消息" title="复制消息">${icon("copy")}</button>${speak}</div>
+      <div class="message-actions">${stop}${reply}${copy}${speak}</div>
     </div>
-    <div class="message-body">${quote}<div class="markdown">${content}</div>${attachmentsHTML(m.attachments, {inlineImages})}${toolLinesHTML(m)}</div>
+    <div class="message-body">${quote}<div class="markdown">${content}</div>${pendingBody}${attachmentsHTML(m.attachments, {inlineImages})}${toolLinesHTML(m)}</div>
   </div>`;
+}
+function renderTurnStatus({ scroll = false } = {}) {
+  const c = state.conversation;
+  const key = conversationKey;
+  const isSending = !!key && sending.has(key);
+  const waiting = c ? waitingForUser(c) : "";
+  const active = !!(c?.busy || isSending);
+  const wasHidden = $("typing").hidden;
+  const stick = scroll && nearBottom();
+
+  turnStatus.sync(key, c, isSending);
+  stopStatusTimer();
+
+  if (!c || (!active && !waiting)) {
+    $("typing").hidden = true;
+    if ($("turn-status").textContent) $("turn-status").textContent = "";
+    return;
+  }
+
+  const names = (c.active_members || []).map((id) => botByID(id)?.name).filter(Boolean);
+  const text = turnStatusText(c, {
+    room: !!currentRoom(),
+    activeMemberNames: names,
+    sending: isSending,
+    waiting,
+    elapsedSeconds: active ? turnStatus.elapsedSeconds(key) : 0,
+  });
+  $("typing").hidden = !text;
+  if ($("turn-status").textContent !== text) $("turn-status").textContent = text;
+  if (wasHidden && !$("typing").hidden && stick) requestAnimationFrame(bottom);
+
+  if (active && !document.hidden) {
+    statusTickTimer = setTimeout(() => {
+      statusTickTimer = null;
+      renderTurnStatus();
+    }, turnStatus.nextTickDelay(key));
+  }
 }
 function renderMessages(changed) {
   const c = state.conversation,
     stick = changed || nearBottom();
   const messages = c?.messages || [],
-    sig = JSON.stringify([messages, c?.pending, c?.busy, c?.closed, c?.active_replies]);
+    sig = JSON.stringify([messages, c?.pending, c?.busy, c?.running, c?.closed, c?.active_replies]);
   if (sig !== messageSignature) {
     messageSignature = sig;
     const existing = new Map(
@@ -445,8 +499,12 @@ function renderMessages(changed) {
     const activeReplies = new Set(c?.active_replies);
     const byID = new Map(messages.map(m => [m.id, m]));
     let lastRequest;
-    for (const [index, m] of messages.entries()) {
+    let domIndex = 0;
+    for (const m of messages) {
       if (m.role === "user" && !m.from) lastRequest = m.id;
+      const active = activeReplies.has(m.id);
+      const emptyLive = active && !m.text && !m.attachments?.length && !m.tools?.length;
+      if (emptyLive && (c?.running || 0) <= 1 && !m.reply_to) continue;
       const original = m.request_id !== lastRequest && byID.get(m.request_id);
       const ref = m.reply_to || (original && {
         id: original.id, author: messageAuthor(original), text: messageExcerpt(original),
@@ -457,7 +515,7 @@ function renderMessages(changed) {
         el.dataset.id = m.id;
       }
       existing.delete(m.id);
-      const signature = JSON.stringify([{...m, attachments: undefined}, messageAuthor(m), !!c.closed, activeReplies.has(m.id), ref]);
+      const signature = JSON.stringify([{...m, attachments: undefined}, messageAuthor(m), !!c.closed, active, ref]);
       const previous = el._attachments || [], current = m.attachments || [];
       if (el._signature !== signature || previous.length !== current.length ||
           current.some((a, i) => a.name !== previous[i].name || a.mime !== previous[i].mime || a.data !== previous[i].data)) {
@@ -472,7 +530,7 @@ function renderMessages(changed) {
             : m.role === "error"
               ? "error"
               : "assistant");
-        el.innerHTML = messageHTML(m, activeReplies.has(m.id), ref);
+        el.innerHTML = messageHTML(m, active, ref);
         el._signature = signature;
         el._attachments = current;
         el.querySelectorAll(".html-source, .chat-document").forEach((d, i) => { if (disclosure[i]) d.open = true; });
@@ -480,7 +538,7 @@ function renderMessages(changed) {
         if (toolsOpen) el.querySelector(".tool-lines")?.setAttribute("open", "");
         if (screenshotsOpen) el.querySelector(".computer-screenshots")?.setAttribute("open", "");
       }
-      const atIndex = $("messages").children[index];
+      const atIndex = $("messages").children[domIndex++];
       if (atIndex !== el) $("messages").insertBefore(el, atIndex || null);
     }
     for (const el of existing.values()) el.remove();
@@ -493,13 +551,7 @@ function renderMessages(changed) {
       .join("");
     if (stick) requestAnimationFrame(bottom);
   }
-  $("typing").hidden = !c?.busy;
-  if (c?.busy) {
-    const names = (c.active_members || []).map(id => botByID(id)?.name).filter(Boolean);
-    const text = waitingForUser(c) || (names.length ? names.join("、") + " 正在处理…" : c.answering
-      ? `正在回答 ${c.answering}…` : currentRoom() ? "伙伴们正在阅读群聊…" : `${currentBot()?.name || "Agent"} 正在回复…`);
-    if ($("turn-status").textContent !== text) $("turn-status").textContent = text;
-  }
+  renderTurnStatus({ scroll: !changed });
 }
 function waitingForUser(c) {
   if (c.approvals?.some((a) => a.request.kind === "question")) return "等待你回答";
@@ -1195,6 +1247,9 @@ async function send(steer = false) {
   if (!text.trim() && !attachments.length) return;
   mentions.close();
   sending.add(key);
+  renderWelcome();
+  renderHeader();
+  renderTurnStatus({ scroll: true });
   renderComposer();
   try {
     await action({
@@ -1222,6 +1277,11 @@ async function send(steer = false) {
     }
   } finally {
     sending.delete(key);
+    if (conversationKey === key) {
+      renderWelcome();
+      renderHeader();
+      renderTurnStatus();
+    }
     renderComposer();
   }
 }
@@ -1312,7 +1372,11 @@ const voiceUI = createVoiceUI({
   },
 });
 const computerUI = createComputerUI({ icon, bridge, openDialog, field, dialogActions, getBots: () => state.bots || [], getConversation: () => state.conversation, notify, run });
-window.addEventListener("pagehide", () => { voiceUI.shutdown(); computerUI.shutdown(); });
+window.addEventListener("pagehide", () => { stopStatusTimer(); voiceUI.shutdown(); computerUI.shutdown(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopStatusTimer();
+  else renderTurnStatus();
+});
 $("computer-panel").onclick = run(() => computerUI.openFor(currentRoom() ? "" : currentBot()?.id));
 $("dictate").onclick = run(() => voiceUI.dictate());
 $("voice-call").onclick = run(() => voiceUI.toggleCall());

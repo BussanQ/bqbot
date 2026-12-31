@@ -17,6 +17,16 @@ import (
 	"bqbot/internal/store"
 )
 
+// Conversation turn phases exposed in runtime updates and snapshots.
+const (
+	PhaseQueued     = "queued"
+	PhaseWorking    = "working"
+	PhaseThinking   = "thinking"
+	PhaseTool       = "tool"
+	PhaseResponding = "responding"
+	PhaseWaiting    = "waiting"
+)
+
 // Update is the service-facing runtime event, routed by ThreadID or RoomID.
 type Update struct {
 	ApprovalChat     string                `json:"approval_chat,omitempty"` // private chat that initiated a delegation
@@ -38,8 +48,11 @@ type Update struct {
 	Reply            *store.Message        `json:"reply,omitempty"`
 	User             *store.Message        `json:"user,omitempty"`
 	Busy             bool                  `json:"busy"`
-	ActiveMember     bool                  `json:"active_member,omitempty"` // BotID is currently running in this room
+	ActiveMember     bool                  `json:"active_member,omitempty"`  // BotID is currently running in this room
+	ActiveMembers    []string              `json:"active_members,omitempty"` // sorted bot IDs currently running in this room
 	Answering        string                `json:"answering,omitempty"`
+	Phase            string                `json:"phase,omitempty"`
+	ActiveSince      time.Time             `json:"active_since,omitempty"`
 	Done             bool                  `json:"done"`
 	Error            string                `json:"error,omitempty"`
 	Err              error                 `json:"-"`
@@ -133,6 +146,9 @@ type turn struct {
 	inputIDs                  map[string]bool
 	steer                     chan string
 	waiting                   map[*turn]bool
+	phase                     string
+	queuedAt                  time.Time
+	startedAt                 time.Time
 }
 
 const maxActivePerBot = 4
@@ -238,6 +254,7 @@ func (h *Harness) enqueueLocked(t *turn) error {
 	if t.round != nil {
 		h.roomTurns[t.round] = append(h.roomTurns[t.round], t)
 	}
+	t.queuedAt = time.Now()
 	h.queues[id] = append(h.queues[id], t)
 	queued := Update{BotID: id, Busy: true}
 	if t.hasPublicInput() {
@@ -309,6 +326,8 @@ func (h *Harness) nextLocked(id string) {
 				}
 			}
 		}
+		t.startedAt = time.Now()
+		t.phase = PhaseWorking
 		h.running[t.reply.ID] = t
 		go h.run(t)
 	}
@@ -735,6 +754,11 @@ func (h *Harness) emit(t *turn, e driver.Event) {
 		t.cursorValue = e.Cursor
 	case driver.EvBreak:
 		t.brk = t.text.Len() > 0
+	case driver.EvThinking:
+		if t.phase == PhaseThinking {
+			return
+		}
+		t.phase = PhaseThinking
 	case driver.EvText:
 		if t.awaitingRoomAnswer {
 			return
@@ -753,6 +777,9 @@ func (h *Harness) emit(t *turn, e driver.Event) {
 			t.reply.Text = ""
 			return
 		}
+		if t.reply.Text != "" || e.Text != "" {
+			t.phase = PhaseResponding
+		}
 		if t.round != nil && previous == "" {
 			e.Text = t.reply.Text // include any buffered prefix of an ordinary reply
 		}
@@ -762,8 +789,22 @@ func (h *Harness) emit(t *turn, e driver.Event) {
 		if !t.applyToolEvent(e) {
 			return
 		}
+		if t.hasRunningTool() || (e.Kind == driver.EvTool && e.ToolID == "") {
+			t.phase = PhaseTool
+		} else if e.Kind == driver.EvToolResult {
+			t.phase = PhaseThinking
+		}
 	}
 	h.publishLocked(t, Update{BotID: t.bot.ID, Reply: t.visibleReply(), Busy: true, Event: &e})
+}
+
+func (t *turn) hasRunningTool() bool {
+	for _, res := range t.reply.ToolResults {
+		if res.Status == driver.ToolRunning {
+			return true
+		}
+	}
+	return false
 }
 
 // Delegation and external tools have their own harness events.

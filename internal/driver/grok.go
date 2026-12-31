@@ -42,13 +42,14 @@ type acpMessage struct {
 }
 
 type acpConnection struct {
-	ctx       context.Context
-	input     io.Writer
-	output    *bufio.Scanner
-	emit      func(Event)
-	seq       int
-	stream    bool
-	sessionID string
+	ctx        context.Context
+	input      io.Writer
+	output     *bufio.Scanner
+	emit       func(Event)
+	seq        int
+	stream     bool
+	inThinking bool
+	sessionID  string
 }
 
 func (c *acpConnection) write(v any) error {
@@ -143,9 +144,15 @@ func (c *acpConnection) incoming(msg acpMessage) error {
 	}
 	u := p.Update
 	switch u.Type {
+	case "agent_thought_chunk":
+		if !c.inThinking {
+			c.inThinking = true
+			c.emit(Event{Kind: EvThinking})
+		}
 	case "agent_message_chunk":
 		var chunk struct{ Type, Text string }
 		if json.Unmarshal(u.Content, &chunk) == nil && chunk.Type == "text" && chunk.Text != "" {
+			c.inThinking = false
 			c.emit(Event{Kind: EvText, Text: chunk.Text})
 		}
 	case "tool_call", "tool_call_update":
@@ -154,6 +161,7 @@ func (c *acpConnection) incoming(msg acpMessage) error {
 			label = u.Kind
 		}
 		if u.Type == "tool_call" {
+			c.inThinking = false
 			c.emit(Event{Kind: EvTool, ToolID: u.ToolCallID, Text: label})
 		}
 		output := contentText(u.Content)

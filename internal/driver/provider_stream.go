@@ -13,14 +13,23 @@ func providerStreamError() error {
 }
 
 type nativeRound struct {
-	calls    *apiToolRound
-	hasTools bool
-	emit     func(Event)
-	streamed bool
+	calls      *apiToolRound
+	hasTools   bool
+	emit       func(Event)
+	streamed   bool
+	inThinking bool
+}
+
+func (r *nativeRound) thinking() {
+	if !r.inThinking {
+		r.inThinking = true
+		r.emit(Event{Kind: EvThinking})
+	}
 }
 
 func (r *nativeRound) text(s string) {
 	if s != "" {
+		r.inThinking = false
 		r.streamed = true
 		r.emit(Event{Kind: EvText, Text: s})
 	}
@@ -92,7 +101,10 @@ func readNativeRound(ctx context.Context, stream io.Reader, protocol string, cal
 	return readProviderEvents(ctx, stream, func(payload string) (bool, error) {
 		var event struct {
 			Type, Delta string
-			Response    struct {
+			Item        struct {
+				Type string
+			}
+			Response struct {
 				Status string
 				Output []json.RawMessage
 			}
@@ -103,6 +115,12 @@ func readNativeRound(ctx context.Context, stream io.Reader, protocol string, cal
 		switch event.Type {
 		case "error", "response.failed", "response.incomplete":
 			return false, providerStreamError()
+		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_part.added":
+			round.thinking()
+		case "response.output_item.added":
+			if event.Item.Type == "reasoning" {
+				round.thinking()
+			}
 		case "response.output_text.delta":
 			round.text(event.Delta)
 		case "response.completed":
@@ -145,11 +163,15 @@ func (s *anthropicStream) consume(payload string) (bool, error) {
 			return false, providerStreamError()
 		}
 		s.index, s.current = event.Index, event.Block
+		if blockType, _ := s.current["type"].(string); blockType == "thinking" || blockType == "redacted_thinking" {
+			s.round.thinking()
+		}
 		if initial, _ := s.current["text"].(string); initial != "" {
 			s.round.text(initial)
 			s.text.WriteString(initial)
 		}
 		if initial, _ := s.current["thinking"].(string); initial != "" {
+			s.round.thinking()
 			s.thinking.WriteString(initial)
 		}
 	case "content_block_delta":
@@ -163,6 +185,7 @@ func (s *anthropicStream) consume(payload string) (bool, error) {
 		case "input_json_delta":
 			s.args.WriteString(d.Partial)
 		case "thinking_delta":
+			s.round.thinking()
 			s.thinking.WriteString(d.Thinking)
 		case "signature_delta":
 			s.signature.WriteString(d.Signature)
