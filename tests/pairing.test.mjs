@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { httpsOrigin, loadPairedHost, nativeRequest, pairingCandidate, parsePairingOffer, savePairedHost, withMobileRoute } from "../web/pairing.js";
+import { canNativeStream, httpsOrigin, loadPairedHost, nativeRequest, openNativeStream, pairingCandidate, parsePairingOffer, savePairedHost, withMobileRoute } from "../web/pairing.js";
 
 const trust = "sha256/" + Buffer.alloc(32, 7).toString("base64");
 const offer = { bqbot_pair: 1, origin: "https://192.168.20.1:8801", code: "1234567890", trust };
@@ -94,4 +94,70 @@ test("only an authenticated pinned host supplies the route, alongside the origin
     assert.throws(() => withMobileRoute(peer, tailcat));
   record = JSON.stringify({ ...saved, tailcat: "https://unpaired.example" });
   await assert.rejects(loadPairedHost(plugins));
+});
+
+test("openNativeStream validates trust, forwards SSE events, and stops after close", () => {
+  const token = "d".repeat(64), tailcat = "tcStreamRoute";
+  assert.equal(canNativeStream({ PinnedHttp: { request() {} } }), false);
+  let opened = null;
+  let callback = null;
+  let closedId = null;
+  const plugins = {
+    PinnedHttp: {
+      openStream(args, cb) {
+        opened = args;
+        callback = cb;
+      },
+      closeStream({ id }) {
+        closedId = id;
+      },
+    },
+  };
+  assert.equal(canNativeStream(plugins), true);
+
+  // Invalid pin must fail before touching the native plugin.
+  assert.throws(() =>
+    openNativeStream(plugins, { origin: offer.origin, trust: "sha256/invalid", token }, "/api/conversation/events", {}),
+  );
+  assert.equal(opened, null);
+
+  // Pinned host forwards pin, token, and tailcat.
+  const seen = [];
+  const handle = openNativeStream(
+    plugins,
+    { origin: offer.origin, trust, token, tailcat },
+    "/api/conversation/events?scope=thread&id=a&bot=a",
+    {
+      onOpen: (status) => seen.push(["open", status]),
+      onEvent: (event, data) => seen.push(["event", event, data]),
+      onClose: (err, code) => seen.push(["close", err, code]),
+    },
+  );
+  assert.deepEqual(
+    [opened.origin, opened.pin, opened.token, opened.tailcat, opened.path],
+    [offer.origin, trust, token, tailcat, "/api/conversation/events?scope=thread&id=a&bot=a"],
+  );
+  callback({ id: opened.id, kind: "open", status: 200 });
+  callback({ id: opened.id, kind: "event", event: "update", data: '{"reply_delta":"hi"}' });
+  handle.close();
+  assert.equal(closedId, opened.id);
+  // Late events after close are ignored.
+  callback({ id: opened.id, kind: "event", event: "update", data: '{"reply_delta":"late"}' });
+  callback({ id: opened.id, kind: "close", error: "ignored" });
+  assert.deepEqual(seen, [
+    ["open", 200],
+    ["event", "update", '{"reply_delta":"hi"}'],
+  ]);
+
+  // System-trusted host sends pin="system" and never passes tailcat.
+  opened = null;
+  const sysHandle = openNativeStream(
+    plugins,
+    { origin: "https://chat.example", trust: "system", token, tailcat },
+    "/api/conversation/events?scope=thread&id=a&bot=a",
+    {},
+  );
+  assert.equal(opened.pin, "system");
+  assert.equal(opened.tailcat, undefined);
+  sysHandle.close();
 });

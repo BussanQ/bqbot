@@ -53,6 +53,57 @@ export function pairingCandidate(offer, remembered) {
   return { origin: offer.origin, trust: offer.trust, token: "" };
 }
 
+export function canNativeStream(plugins) {
+  return typeof plugins?.PinnedHttp?.openStream === "function" && typeof plugins?.PinnedHttp?.closeStream === "function";
+}
+
+let nextNativeStreamId = 1;
+
+export function openNativeStream(plugins, host, path, handlers) {
+  if (!canNativeStream(plugins)) throw Error("当前客户端版本不支持原生事件流。");
+  if (host.trust !== "system" && !validTrust(host.trust)) {
+    throw Error("主机公钥指纹无效，请重新扫码。");
+  }
+  const id = "s" + nextNativeStreamId++;
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    Promise.resolve(plugins.PinnedHttp.closeStream({ id })).catch(() => {});
+  };
+  plugins.PinnedHttp.openStream(
+    {
+      id,
+      origin: host.origin,
+      pin: host.trust,
+      token: host.token || undefined,
+      tailcat: host.trust !== "system" && host.token ? host.tailcat : undefined,
+      path,
+    },
+    (msg, err) => {
+      if (err) {
+        if (!closed) {
+          closed = true;
+          handlers.onClose?.(err.message || "连接已断开", err.code || "");
+        }
+        return;
+      }
+      if (!msg || (msg.id && msg.id !== id)) return;
+      if (msg.kind === "open") {
+        if (!closed) handlers.onOpen?.(msg.status);
+      } else if (msg.kind === "event") {
+        if (!closed) handlers.onEvent?.(msg.event || "", msg.data || "");
+      } else if (msg.kind === "close") {
+        if (!closed) {
+          closed = true;
+          handlers.onClose?.(msg.error || "", msg.code || "");
+        }
+      }
+    },
+  );
+  return { close };
+}
+
 export async function nativeRequest(plugins, host, path, body, etag) {
   if (host.trust !== "system") {
     if (!validTrust(host.trust)) throw Error("主机公钥指纹无效，请重新扫码。");

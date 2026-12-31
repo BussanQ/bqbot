@@ -1,13 +1,17 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"bqbot/internal/driver"
 	"bqbot/internal/harness"
@@ -207,4 +211,287 @@ func TestPairedClientsShareWorkspace(t *testing.T) {
 
 	g.Revoke()
 	call("GET", "/api/directory", nil, 401)
+}
+
+type steppedStreamDriver struct {
+	started chan struct{}
+	chunks  chan string
+	finish  chan struct{}
+}
+
+func (d *steppedStreamDriver) Name() string   { return "echo" }
+func (d *steppedStreamDriver) Binary() string { return "" }
+func (d *steppedStreamDriver) Run(ctx context.Context, in driver.TurnInput, emit func(driver.Event)) error {
+	emit(driver.Event{Kind: driver.EvSession, Cursor: "step-1"})
+	select {
+	case d.started <- struct{}{}:
+	default:
+	}
+	emit(driver.Event{Kind: driver.EvTool, ToolID: "t1", Text: "secret_tool"})
+	emit(driver.Event{Kind: driver.EvToolResult, ToolID: "t1", Text: "secret_tool", Status: driver.ToolCompleted, Output: "private_tool_output"})
+	for chunk := range d.chunks {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		emit(driver.Event{Kind: driver.EvText, Text: chunk})
+	}
+	<-d.finish
+	return nil
+}
+
+type sseFrame struct {
+	event string
+	data  string
+}
+
+func readSSEFrames(t *testing.T, r *bufio.Scanner) <-chan sseFrame {
+	t.Helper()
+	out := make(chan sseFrame, 32)
+	go func() {
+		defer close(out)
+		var eventName string
+		var dataLines []string
+		for r.Scan() {
+			line := strings.TrimSuffix(r.Text(), "\r")
+			if line == "" {
+				if len(dataLines) > 0 {
+					out <- sseFrame{event: eventName, data: strings.Join(dataLines, "\n")}
+				}
+				eventName = ""
+				dataLines = nil
+				continue
+			}
+			if strings.HasPrefix(line, ":") {
+				continue
+			}
+			field, value, _ := strings.Cut(line, ":")
+			value = strings.TrimPrefix(value, " ")
+			switch field {
+			case "event":
+				eventName = value
+			case "data":
+				dataLines = append(dataLines, value)
+			}
+		}
+	}()
+	return out
+}
+
+func TestPairedClientsConversationSSEStreaming(t *testing.T) {
+	drv := &steppedStreamDriver{
+		started: make(chan struct{}, 1),
+		chunks:  make(chan string, 8),
+		finish:  make(chan struct{}),
+	}
+	server, api, _ := newTestService(t, drv)
+	bot := mustSave(t, api, "streamer")
+	privateThread, err := server.h.CreateThread(bot.ID, "private-subthread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := remote.Listen(remoteBackend{api, server}, "127.0.0.1:0", "https://chat.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+
+	// Serve Gateway over a real TLS server with HTTP/2 enabled and a short WriteTimeout
+	// to confirm ResponseController.SetWriteDeadline keeps SSE alive past WriteTimeout.
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = "chat.example"
+		g.ServeHTTP(w, r)
+	}))
+	ts.EnableHTTP2 = true
+	ts.Config.WriteTimeout = 150 * time.Millisecond
+	ts.StartTLS()
+	defer ts.Close()
+
+	client := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+			ForceAttemptHTTP2: true,
+		},
+	}
+
+	pair := func() string {
+		t.Helper()
+		code, err := g.PairCode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, _ := http.NewRequest("POST", ts.URL+"/pair", strings.NewReader(`{"code":"`+code+`","native":true}`))
+		req.Header.Set("Origin", "https://chat.example")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var body struct {
+			Token string `json:"device_token"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || len(body.Token) != 64 {
+			t.Fatalf("pair failed: status=%d err=%v", resp.StatusCode, err)
+		}
+		return body.Token
+	}
+
+	token := pair()
+
+	// Unauthenticated and private sub-thread access must be rejected.
+	unauthReq, _ := http.NewRequest("GET", ts.URL+"/api/conversation/events?scope=thread&id="+bot.ID+"&bot="+bot.ID, nil)
+	unauthReq.Header.Set("Origin", "https://chat.example")
+	unauthResp, err := client.Do(unauthReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated SSE status = %d, want 401", unauthResp.StatusCode)
+	}
+
+	privReq, _ := http.NewRequest("GET", ts.URL+"/api/conversation/events?scope=thread&id="+privateThread.ID+"&bot="+bot.ID, nil)
+	privReq.Header.Set("Origin", "https://chat.example")
+	privReq.Header.Set("Authorization", "Bearer "+token)
+	privResp, err := client.Do(privReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privResp.Body.Close()
+	if privResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("private sub-thread SSE status = %d, want 403", privResp.StatusCode)
+	}
+
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	defer streamCancel()
+	sseReq, _ := http.NewRequestWithContext(streamCtx, "GET", ts.URL+"/api/conversation/events?scope=thread&id="+bot.ID+"&bot="+bot.ID, nil)
+	sseReq.Header.Set("Origin", "https://chat.example")
+	sseReq.Header.Set("Authorization", "Bearer "+token)
+	sseResp, err := client.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+	if sseResp.StatusCode != http.StatusOK || !strings.HasPrefix(sseResp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("unexpected SSE response: status=%d ct=%q", sseResp.StatusCode, sseResp.Header.Get("Content-Type"))
+	}
+
+	frames := readSSEFrames(t, bufio.NewScanner(sseResp.Body))
+	nextFrame := func() sseFrame {
+		t.Helper()
+		select {
+		case f, ok := <-frames:
+			if !ok {
+				t.Fatal("SSE stream closed unexpectedly")
+			}
+			return f
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for SSE frame")
+			return sseFrame{}
+		}
+	}
+
+	// 1. Initial snapshot arrives immediately.
+	first := nextFrame()
+	if first.event != "snapshot" || !strings.Contains(first.data, `"id":"`+bot.ID+`"`) {
+		t.Fatalf("unexpected initial frame: %+v", first)
+	}
+
+	// Wait past the 150ms WriteTimeout before sending a message to prove SetWriteDeadline cleared it over HTTP/2.
+	time.Sleep(220 * time.Millisecond)
+
+	// 2. Submit a message and verify live deltas stream BEFORE the turn finishes.
+	sendReq, _ := http.NewRequest("POST", ts.URL+"/api/messages?scope=thread&id="+bot.ID+"&bot="+bot.ID, strings.NewReader(`{"text":"你好"}`))
+	sendReq.Header.Set("Origin", "https://chat.example")
+	sendReq.Header.Set("Content-Type", "application/json")
+	sendReq.Header.Set("Authorization", "Bearer "+token)
+	sendResp, err := client.Do(sendReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendResp.Body.Close()
+	if sendResp.StatusCode != http.StatusOK {
+		t.Fatalf("send status = %d", sendResp.StatusCode)
+	}
+
+	<-drv.started
+	drv.chunks <- "流式"
+	// Wait until we receive the first streamed text before pushing the second chunk.
+	var accumulated strings.Builder
+	var sawDelta bool
+	readUntilText := func(want string) {
+		t.Helper()
+		for accumulated.String() != want {
+			f := nextFrame()
+			if strings.Contains(f.data, "secret_tool") || strings.Contains(f.data, "private_tool_output") {
+				t.Fatalf("SSE leaked private tool output: %s", f.data)
+			}
+			if f.event != "update" {
+				continue
+			}
+			var u struct {
+				Reply      *store.Message `json:"reply"`
+				ReplyID    string         `json:"reply_id"`
+				ReplyDelta string         `json:"reply_delta"`
+			}
+			if err := json.Unmarshal([]byte(f.data), &u); err != nil {
+				t.Fatal(err)
+			}
+			if u.Reply != nil {
+				accumulated.Reset()
+				accumulated.WriteString(u.Reply.Text)
+			}
+			if u.ReplyDelta != "" {
+				sawDelta = true
+				accumulated.WriteString(u.ReplyDelta)
+			}
+		}
+	}
+	readUntilText("流式")
+	drv.chunks <- "输出"
+	readUntilText("流式输出")
+	if !sawDelta {
+		t.Fatal("expected incremental reply_delta frames instead of resending full reply text")
+	}
+
+	// 3. Finishing the turn emits an authoritative final snapshot with busy=false.
+	close(drv.chunks)
+	close(drv.finish)
+	for {
+		f := nextFrame()
+		if f.event == "snapshot" {
+			var snap struct {
+				Busy          bool            `json:"busy"`
+				ActiveReplies []string        `json:"active_replies"`
+				Messages      []store.Message `json:"messages"`
+			}
+			if err := json.Unmarshal([]byte(f.data), &snap); err != nil {
+				t.Fatal(err)
+			}
+			if !snap.Busy && len(snap.ActiveReplies) == 0 && strings.Contains(f.data, "流式输出") {
+				break
+			}
+		}
+	}
+
+	// 4. Revoking devices must immediately close the active SSE connection.
+	if err := g.Revoke(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case _, ok := <-frames:
+		if ok {
+			// Drain any buffered frame, then expect close.
+			select {
+			case _, ok2 := <-frames:
+				if ok2 {
+					t.Fatal("expected SSE stream to close after Revoke")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("SSE stream stayed open after Revoke")
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSE stream stayed open after Revoke")
+	}
 }

@@ -5,11 +5,14 @@ import (
 	"bqbot/internal/driver"
 	"bqbot/internal/harness"
 	"bqbot/internal/store"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
+	"time"
 )
 
 // PartnerProfile contains the fields editable in the paired partner configuration form.
@@ -51,6 +54,12 @@ type chatBackend interface {
 	Providers() (store.ProviderState, error)
 	UpdateProvider(store.ProviderChange) (store.ProviderState, error)
 }
+
+type streamBackend interface {
+	Subscribe() (<-chan harness.Update, func())
+}
+
+var streamHeartbeat = 15 * time.Second
 
 // Only return assignment and readiness information. Connection addresses,
 // environment variable names and local driver errors stay on the desktop.
@@ -159,9 +168,52 @@ type chatView struct {
 	Running         int             `json:"running"`
 	ActiveReplies   []string        `json:"active_replies,omitempty"`
 	Queued          int             `json:"queued"`
+	Error           string          `json:"error,omitempty"`
+}
+
+type chatStreamUpdate struct {
+	RunID      string         `json:"run_id,omitempty"`
+	Busy       bool           `json:"busy"`
+	Running    int            `json:"running"`
+	Queued     int            `json:"queued"`
+	User       *store.Message `json:"user,omitempty"`
+	QueuedUser *store.Message `json:"queued_user,omitempty"`
+	Reply      *store.Message `json:"reply,omitempty"`
+	ReplyID    string         `json:"reply_id,omitempty"`
+	ReplyDelta string         `json:"reply_delta,omitempty"`
+	Error      string         `json:"error,omitempty"`
+}
+
+// Only the public chat fields pass through the device gateway.
+func publicMessage(m store.Message) store.Message {
+	return store.Message{
+		ID: m.ID, BotID: m.BotID, At: m.At, Role: m.Role, Text: m.Text,
+		From: m.From, ReplyTo: m.ReplyTo, RequestID: m.RequestID, Attachments: m.Attachments,
+	}
+}
+
+func decoratePublicMessage(m store.Message, fallbackBotID string) store.Message {
+	pub := publicMessage(m)
+	if pub.BotID == "" && pub.Role != "user" {
+		pub.BotID = fallbackBotID
+	}
+	return pub
+}
+
+func publicMessages(messages []store.Message) []store.Message {
+	out := make([]store.Message, 0, len(messages))
+	for _, m := range messages {
+		out = append(out, publicMessage(m))
+	}
+	return out
 }
 
 func conversation(b chatBackend, scope, id, bot, before string) (chatView, error) {
+	c, _, err := conversationWithSeq(b, scope, id, bot, before)
+	return c, err
+}
+
+func conversationWithSeq(b chatBackend, scope, id, bot, before string) (chatView, uint64, error) {
 	c := chatView{ID: id, BotID: bot}
 	if scope == "room" {
 		c.RoomID = id
@@ -170,7 +222,7 @@ func conversation(b chatBackend, scope, id, bot, before string) (chatView, error
 	}
 	u, err := b.ConversationSnapshot(id, scope == "room")
 	if err != nil {
-		return c, err
+		return c, 0, err
 	}
 	c.Busy = u.Busy
 	c.WaitingApproval = len(u.Approvals) > 0
@@ -182,7 +234,7 @@ func conversation(b chatBackend, scope, id, bot, before string) (chatView, error
 	if before != "" {
 		end := slices.IndexFunc(msgs, func(m store.Message) bool { return m.ID == before })
 		if end < 0 {
-			return c, fmt.Errorf("找不到历史消息位置，请刷新对话")
+			return c, 0, fmt.Errorf("找不到历史消息位置，请刷新对话")
 		}
 		msgs = msgs[:end]
 	}
@@ -190,20 +242,268 @@ func conversation(b chatBackend, scope, id, bot, before string) (chatView, error
 		msgs = msgs[len(msgs)-200:]
 		c.OlderBefore = msgs[0].ID
 	}
-	// Only the public chat fields pass through the device gateway.
-	public := func(messages []store.Message) []store.Message {
-		out := make([]store.Message, 0, len(messages))
-		for _, m := range messages {
-			out = append(out, store.Message{ID: m.ID, BotID: m.BotID, At: m.At, Role: m.Role, Text: m.Text, From: m.From, ReplyTo: m.ReplyTo, RequestID: m.RequestID, Attachments: m.Attachments})
-		}
-		return out
-	}
-	c.Messages = public(msgs)
-	c.Pending = public(u.QueuedMessages)
-	return c, nil
+	c.Messages = publicMessages(msgs)
+	c.Pending = publicMessages(u.QueuedMessages)
+	return c, u.Sequence, nil
 }
 
-func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request) {
+func matchesConversationUpdate(scope, id string, u harness.Update) bool {
+	if scope == "room" {
+		return u.RoomID == id
+	}
+	if u.RoomID != "" {
+		return false
+	}
+	if u.ThreadID != "" {
+		return u.ThreadID == id
+	}
+	return u.BotID == id
+}
+
+func isCoalesceableTextUpdate(u harness.Update) bool {
+	return !u.Metadata && !u.Sync && !u.Done &&
+		u.User == nil && u.QueuedUser == nil &&
+		u.Approval == nil && u.ResolvedApproval == "" &&
+		u.Error == "" && u.Event != nil && u.Event.Kind == driver.EvText &&
+		u.Reply != nil && u.RunID != ""
+}
+
+func (g *Gateway) serveConversationEvents(w http.ResponseWriter, r *http.Request, b chatBackend, deviceKey, scope, id, bot string) {
+	sb, ok := b.(streamBackend)
+	if !ok {
+		reject(w, http.StatusNotImplemented)
+		return
+	}
+	streamCtx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	unregister, status := g.registerStream(deviceKey, cancel)
+	if status != 0 {
+		reject(w, status)
+		return
+	}
+	defer unregister()
+
+	ch, unsubscribe := sb.Subscribe()
+	defer unsubscribe()
+
+	view, lastSeq, err := conversationWithSeq(b, scope, id, bot, "")
+	if err != nil {
+		respond(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Accel-Buffering", "no")
+	rc := http.NewResponseController(w)
+	emit := func(kind string, v any) bool {
+		data, err := json.Marshal(v)
+		if err != nil {
+			return false
+		}
+		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if _, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, data); err != nil {
+			return false
+		}
+		if err = rc.Flush(); err != nil {
+			return false
+		}
+		_ = rc.SetWriteDeadline(time.Time{})
+		return true
+	}
+
+	lastReplyText := map[string]string{}
+	lastReplyAttach := map[string]int{}
+	lastBusy, lastRunning, lastQueued := false, 0, 0
+	seedFromView := func(v chatView) {
+		clear(lastReplyText)
+		clear(lastReplyAttach)
+		active := make(map[string]struct{}, len(v.ActiveReplies))
+		for _, rid := range v.ActiveReplies {
+			active[rid] = struct{}{}
+		}
+		for _, m := range v.Messages {
+			if _, ok := active[m.ID]; ok {
+				lastReplyText[m.ID] = m.Text
+				lastReplyAttach[m.ID] = len(m.Attachments)
+			}
+		}
+		lastBusy, lastRunning, lastQueued = v.Busy, v.Running, v.Queued
+	}
+	syncSnapshot := func(errText string) bool {
+		v, seq, err := conversationWithSeq(b, scope, id, bot, "")
+		if err != nil {
+			return false
+		}
+		if seq > lastSeq {
+			lastSeq = seq
+		}
+		v.Error = errText
+		seedFromView(v)
+		return emit("snapshot", v)
+	}
+
+	seedFromView(view)
+	if !emit("snapshot", view) {
+		return
+	}
+
+	ticker := time.NewTicker(streamHeartbeat)
+	defer ticker.Stop()
+
+	var pending *harness.Update
+	for {
+		var u harness.Update
+		chClosed := false
+		if pending != nil {
+			u = *pending
+			pending = nil
+		} else {
+			select {
+			case <-streamCtx.Done():
+				return
+			case next, ok := <-ch:
+				if !ok {
+					return
+				}
+				u = next
+			case <-ticker.C:
+				if !g.sessionActive(deviceKey) {
+					return
+				}
+				_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+					return
+				}
+				if rc.Flush() != nil {
+					return
+				}
+				_ = rc.SetWriteDeadline(time.Time{})
+				continue
+			}
+		}
+
+		if u.Sequence > 0 && u.Sequence <= lastSeq {
+			continue
+		}
+		if u.Metadata {
+			if u.Sequence > lastSeq {
+				lastSeq = u.Sequence
+			}
+			allowed, err := hasConversation(b, scope, id, bot)
+			if err != nil || !allowed {
+				return
+			}
+			if dir, err := directory(b); err == nil {
+				if !emit("directory", dir) {
+					return
+				}
+			}
+			continue
+		}
+		if scope == "thread" && u.RoomID == "" && u.ThreadID != "" && u.ThreadID != id {
+			if u.ApprovalChat == id && (u.Approval != nil || u.ResolvedApproval != "") {
+				if u.Sequence > lastSeq {
+					lastSeq = u.Sequence
+				}
+				if !syncSnapshot("") {
+					return
+				}
+			}
+			continue
+		}
+		if !matchesConversationUpdate(scope, id, u) {
+			continue
+		}
+		if u.Sequence > lastSeq {
+			lastSeq = u.Sequence
+		}
+		if u.Sync || u.Done || u.Approval != nil || u.ResolvedApproval != "" {
+			if !syncSnapshot(u.Error) {
+				return
+			}
+			continue
+		}
+
+		if isCoalesceableTextUpdate(u) {
+		coalesce:
+			for {
+				select {
+				case next, ok := <-ch:
+					if !ok {
+						chClosed = true
+						break coalesce
+					}
+					if next.Sequence > 0 && next.Sequence <= lastSeq {
+						continue
+					}
+					if matchesConversationUpdate(scope, id, next) && isCoalesceableTextUpdate(next) &&
+						next.RunID == u.RunID &&
+						next.Busy == u.Busy && next.Running == u.Running && next.Queued == u.Queued &&
+						len(next.Reply.Attachments) == len(u.Reply.Attachments) {
+						u = next
+						if u.Sequence > lastSeq {
+							lastSeq = u.Sequence
+						}
+						continue
+					}
+					cp := next
+					pending = &cp
+					break coalesce
+				default:
+					break coalesce
+				}
+			}
+		}
+
+		out := chatStreamUpdate{
+			RunID:   u.RunID,
+			Busy:    u.Busy,
+			Running: u.Running,
+			Queued:  u.Queued,
+			Error:   u.Error,
+		}
+		if u.User != nil {
+			m := decoratePublicMessage(*u.User, u.BotID)
+			out.User = &m
+		}
+		if u.QueuedUser != nil {
+			m := decoratePublicMessage(*u.QueuedUser, u.BotID)
+			out.QueuedUser = &m
+		}
+		if u.Reply != nil {
+			pub := decoratePublicMessage(*u.Reply, u.BotID)
+			prev, hasPrev := lastReplyText[pub.ID]
+			prevAttach := lastReplyAttach[pub.ID]
+			if hasPrev && len(pub.Attachments) == prevAttach && strings.HasPrefix(pub.Text, prev) {
+				if delta := pub.Text[len(prev):]; delta != "" {
+					out.ReplyID = pub.ID
+					out.ReplyDelta = delta
+					lastReplyText[pub.ID] = pub.Text
+				}
+			} else {
+				out.Reply = &pub
+				lastReplyText[pub.ID] = pub.Text
+				lastReplyAttach[pub.ID] = len(pub.Attachments)
+			}
+		}
+		if out.User == nil && out.QueuedUser == nil && out.Reply == nil && out.ReplyDelta == "" && out.Error == "" &&
+			out.Busy == lastBusy && out.Running == lastRunning && out.Queued == lastQueued {
+			if chClosed {
+				return
+			}
+			continue
+		}
+		lastBusy, lastRunning, lastQueued = out.Busy, out.Running, out.Queued
+		if !emit("update", out) {
+			return
+		}
+		if chClosed {
+			return
+		}
+	}
+}
+
+func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request, deviceKey string) {
 	b, ok := g.backend.(chatBackend)
 	if !ok {
 		reject(w, 503)
@@ -258,7 +558,7 @@ func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request) {
 		room := store.Room{ID: store.NewID(), Name: in.Name, Members: in.Members, LeadID: in.LeadID, ReplyMode: in.ReplyMode, Instructions: in.Instructions}
 		err = b.SaveRoom(room)
 		result = map[string]string{"id": room.ID}
-	case (r.Method == "GET" && r.URL.Path == "/api/conversation") || (r.Method == "POST" && (r.URL.Path == "/api/messages" || r.URL.Path == "/api/stop")):
+	case (r.Method == "GET" && (r.URL.Path == "/api/conversation" || r.URL.Path == "/api/conversation/events")) || (r.Method == "POST" && (r.URL.Path == "/api/messages" || r.URL.Path == "/api/stop")):
 		q := r.URL.Query()
 		scope, id, bot := q.Get("scope"), q.Get("id"), q.Get("bot")
 		allowed, e := hasConversation(b, scope, id, bot)
@@ -271,6 +571,9 @@ func (g *Gateway) chatAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch r.URL.Path {
+		case "/api/conversation/events":
+			g.serveConversationEvents(w, r, b, deviceKey, scope, id, bot)
+			return
 		case "/api/conversation":
 			result, err = conversation(b, scope, id, bot, q.Get("before"))
 			if err == nil {

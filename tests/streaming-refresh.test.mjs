@@ -382,3 +382,437 @@ test("web/client.js falls back to 1500ms polling on non-401 error and resumes 18
   assert.equal(activeTimeouts().length, 1, "recovery via base interval must resume 180ms fast polling");
   assert.equal(lastTimeout().delay, 180);
 });
+
+test("web/client.js uses native SSE streaming on mobile with 50ms render throttle, lifecycle cleanup, and 404 fallback", async (t) => {
+  const elements = new Map();
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const get = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, { querySelector: get, setAttribute() {}, removeAttribute() {}, hidden: false, textContent: "" });
+    }
+    return elements.get(id);
+  };
+  const timeouts = [];
+  const intervals = [];
+  let nextTimerId = 1;
+  t.mock.method(globalThis, "setTimeout", (fn, delay) => {
+    const id = nextTimerId++;
+    timeouts.push({ id, fn, delay, cleared: false });
+    return id;
+  });
+  t.mock.method(globalThis, "clearTimeout", (id) => {
+    const entry = timeouts.find((x) => x.id === id);
+    if (entry) entry.cleared = true;
+  });
+  t.mock.method(globalThis, "setInterval", (fn, delay) => {
+    const id = nextTimerId++;
+    intervals.push({ id, fn, delay, cleared: false });
+    return id;
+  });
+  t.mock.method(globalThis, "clearInterval", (id) => {
+    const entry = intervals.find((x) => x.id === id);
+    if (entry) entry.cleared = true;
+  });
+
+  const openedStreams = [];
+  const closedStreams = [];
+  let restConversationCalls = 0;
+  const pinned = {
+    readPairing: async () => ({
+      record: JSON.stringify({
+        origin: "https://mock.test",
+        trust: "sha256/" + Buffer.alloc(32).toString("base64"),
+        token: "a".repeat(64),
+        tailcat: "tcStream",
+      }),
+    }),
+    savePairing: async () => {},
+    async request({ path }) {
+      if (path === "/api/directory") {
+        return { status: 200, text: JSON.stringify({ bots: [{ id: "a", name: "A" }, { id: "b", name: "B" }], rooms: [] }) };
+      }
+      if (path.startsWith("/api/conversation?")) {
+        restConversationCalls++;
+        return { status: 200, text: JSON.stringify({ id: "b", bot_id: "b", busy: false, messages: [{ id: "m-rest", text: "fallback" }] }), etag: "fb" };
+      }
+      return { status: 200, text: JSON.stringify({}) };
+    },
+    openStream(args, cb) {
+      openedStreams.push({ args, cb });
+    },
+    closeStream({ id }) {
+      closedStreams.push(id);
+    },
+  };
+
+  globalThis.window = {
+    addEventListener(type, fn) {
+      winListeners.set(type, fn);
+    },
+    Capacitor: { isNativePlatform: () => true, Plugins: { PinnedHttp: pinned } },
+  };
+  globalThis.document = {
+    hidden: false,
+    documentElement: { dataset: {}, toggleAttribute() {}, removeAttribute() {} },
+    getElementById: get,
+    querySelector: get,
+    addEventListener(type, fn) {
+      docListeners.set(type, fn);
+    },
+  };
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: () => null, removeItem() {} },
+  });
+  t.after(() => {
+    for (const entry of timeouts) entry.cleared = true;
+    for (const entry of intervals) entry.cleared = true;
+    delete globalThis.window;
+    delete globalThis.document;
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  });
+
+  const { startClient, clientCall } = await import("../web/client.js?nativeSSE");
+  const states = [];
+  const refresh = async () => {
+    const s = await clientCall("State");
+    if (s) states.push(s);
+  };
+  const activeTimeouts = () => timeouts.filter((x) => !x.cleared);
+
+  const startPromise = startClient(refresh);
+  // Wait for /api/directory and openStream to be invoked.
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(openedStreams.length, 1, "should open one native SSE stream");
+  assert.equal(restConversationCalls, 0, "should not poll GET /api/conversation when SSE is active");
+  const s1 = openedStreams[0];
+  assert.match(s1.args.path, /^\/api\/conversation\/events\?scope=thread&id=a&bot=a$/);
+
+  s1.cb({ id: s1.args.id, kind: "open", status: 200 });
+  s1.cb({
+    id: s1.args.id,
+    kind: "event",
+    event: "snapshot",
+    data: JSON.stringify({ id: "a", bot_id: "a", busy: false, messages: [{ id: "m0", role: "user", text: "hi" }] }),
+  });
+  await startPromise;
+  assert.equal(states.length, 1);
+  assert.equal(states[0].conversation.messages.length, 1);
+
+  // Rapid streaming updates fold in memory and schedule a single 50ms throttled render.
+  s1.cb({
+    id: s1.args.id,
+    kind: "event",
+    event: "update",
+    data: JSON.stringify({
+      run_id: "r1",
+      busy: true,
+      running: 1,
+      queued: 0,
+      reply: { id: "r1", bot_id: "a", role: "assistant", text: "你" },
+    }),
+  });
+  s1.cb({
+    id: s1.args.id,
+    kind: "event",
+    event: "update",
+    data: JSON.stringify({ run_id: "r1", busy: true, running: 1, queued: 0, reply_id: "r1", reply_delta: "好" }),
+  });
+  s1.cb({
+    id: s1.args.id,
+    kind: "event",
+    event: "update",
+    data: JSON.stringify({ run_id: "r1", busy: true, running: 1, queued: 0, reply_id: "r1", reply_delta: "！" }),
+  });
+  assert.equal(activeTimeouts().length, 1, "rapid deltas should coalesce into one 50ms render timer");
+  assert.equal(activeTimeouts()[0].delay, 50);
+  const renderTimer = activeTimeouts()[0];
+  renderTimer.cleared = true;
+  renderTimer.fn();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(restConversationCalls, 0, "streaming render reads memory with zero REST polls");
+  assert.equal(states.at(-1).conversation.messages.at(-1).text, "你好！");
+  assert.deepEqual(states.at(-1).conversation.active_replies, ["r1"]);
+
+  // Base 1500ms interval does not poll /api/conversation while stream is live.
+  intervals[0].fn();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(restConversationCalls, 0);
+
+  // Hiding the document closes the SSE stream; returning to visible reopens it.
+  document.hidden = true;
+  docListeners.get("visibilitychange")?.();
+  assert.ok(closedStreams.includes(s1.args.id), "hiding document must close active stream");
+  document.hidden = false;
+  docListeners.get("visibilitychange")?.();
+  assert.equal(openedStreams.length, 2, "becoming visible reopens SSE stream");
+  const s2 = openedStreams[1];
+  s2.cb({ id: s2.args.id, kind: "open", status: 200 });
+  s2.cb({ id: s2.args.id, kind: "event", event: "snapshot", data: JSON.stringify({ id: "a", bot_id: "a", busy: false, messages: [{ id: "r1", text: "你好！" }] }) });
+  await new Promise((r) => setImmediate(r));
+
+  // Transient disconnect schedules exponential backoff reconnect.
+  s2.cb({ id: s2.args.id, kind: "close", error: "连接已断开" });
+  assert.equal(get("status").hidden, false);
+  assert.equal(get("status").textContent, "连接已断开");
+  assert.equal(activeTimeouts().length, 1);
+  assert.equal(activeTimeouts()[0].delay, 500, "first reconnect uses 500ms backoff");
+  const reconnectTimer = activeTimeouts()[0];
+  reconnectTimer.cleared = true;
+  reconnectTimer.fn();
+  assert.equal(openedStreams.length, 3);
+  const s3 = openedStreams[2];
+
+  // Selecting chat b closes s3 and ignores any late events from s3; if server returns 404, falls back to REST polling.
+  await clientCall("Action", { kind: "select", scope: "thread", id: "b" });
+  assert.ok(closedStreams.includes(s3.args.id), "selecting another chat must close previous stream");
+  s3.cb({ id: s3.args.id, kind: "event", event: "update", data: JSON.stringify({ reply_id: "r1", reply_delta: "stale" }) });
+  const selectRefresh = refresh();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(openedStreams.length, 4);
+  const s4 = openedStreams[3];
+  s4.cb({ id: s4.args.id, kind: "open", status: 404 });
+  s4.cb({ id: s4.args.id, kind: "close" });
+  await selectRefresh;
+  assert.equal(restConversationCalls, 1, "404 on SSE endpoint must automatically fall back to REST /api/conversation");
+  assert.equal(states.at(-1).conversation.messages[0].text, "fallback");
+});
+
+test("web/client.js streams paired browser SSE over fetch ReadableStream with split UTF-8 chunks", async (t) => {
+  const elements = new Map();
+  const get = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, { querySelector: get, setAttribute() {}, removeAttribute() {}, hidden: false, textContent: "" });
+    }
+    return elements.get(id);
+  };
+  const timeouts = [];
+  let nextTimerId = 1;
+  t.mock.method(globalThis, "setTimeout", (fn, delay) => {
+    const id = nextTimerId++;
+    timeouts.push({ id, fn, delay, cleared: false });
+    return id;
+  });
+  t.mock.method(globalThis, "clearTimeout", (id) => {
+    const entry = timeouts.find((x) => x.id === id);
+    if (entry) entry.cleared = true;
+  });
+  t.mock.method(globalThis, "setInterval", () => 999);
+
+  let streamController = null;
+  let aborted = false;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (path, init) => {
+    if (path === "/api/directory") {
+      return {
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({ bots: [{ id: "a", name: "A" }], rooms: [] }),
+      };
+    }
+    if (path === "/logout") {
+      return { status: 200, headers: new Headers(), json: async () => ({}) };
+    }
+    assert.match(path, /^\/api\/conversation\/events\?/);
+    init.signal.addEventListener("abort", () => { aborted = true; });
+    const body = new ReadableStream({
+      start(controller) {
+        streamController = controller;
+      },
+    });
+    return {
+      status: 200,
+      headers: new Headers({ "content-type": "text/event-stream; charset=utf-8" }),
+      body,
+    };
+  };
+
+  globalThis.window = { addEventListener() {} };
+  globalThis.document = {
+    hidden: false,
+    documentElement: { dataset: {}, toggleAttribute() {}, removeAttribute() {} },
+    getElementById: get,
+    querySelector: get,
+    addEventListener() {},
+  };
+  const locationDesc = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { origin: "https://chat.example", reload() {} },
+  });
+  t.after(() => {
+    globalThis.fetch = origFetch;
+    for (const entry of timeouts) entry.cleared = true;
+    delete globalThis.window;
+    delete globalThis.document;
+    if (locationDesc) Object.defineProperty(globalThis, "location", locationDesc);
+    else delete globalThis.location;
+  });
+
+  const { startClient, clientCall } = await import("../web/client.js?browserSSE");
+  const states = [];
+  const refresh = async () => {
+    const s = await clientCall("State");
+    if (s) states.push(s);
+  };
+
+  const startPromise = startClient(refresh);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.ok(streamController, "browser client should open fetch SSE stream");
+
+  const enc = new TextEncoder();
+  const payload =
+    `: heartbeat\r\n` +
+    `event: snapshot\r\ndata: ${JSON.stringify({ id: "a", bot_id: "a", busy: true, active_replies: ["r1"], messages: [{ id: "r1", role: "assistant", text: "" }] })}\r\n\r\n` +
+    `event: update\ndata: ${JSON.stringify({ run_id: "r1", busy: true, running: 1, queued: 0, reply_id: "r1", reply_delta: "流式输出" })}\n\n`;
+  const bytes = enc.encode(payload);
+  // Split right inside a 3-byte UTF-8 Chinese character to verify streaming UTF-8 decoding.
+  const splitIdx = bytes.length - 7;
+  streamController.enqueue(bytes.subarray(0, splitIdx));
+  await startPromise;
+  streamController.enqueue(bytes.subarray(splitIdx));
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  const renderTimer = timeouts.find((x) => !x.cleared && x.delay === 50);
+  assert.ok(renderTimer, "browser SSE delta should schedule 50ms render timer");
+  renderTimer.cleared = true;
+  renderTimer.fn();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(states.at(-1).conversation.messages[0].text, "流式输出");
+
+  // Dismiss status works cleanly on paired clients without throwing.
+  await clientCall("Action", { kind: "dismiss-status" });
+
+  // Logout aborts the browser SSE stream cleanly.
+  await get("client-logout").onclick();
+  assert.equal(aborted, true, "logout must abort active browser SSE stream");
+});
+
+test("web/client.js SSE works without Promise.withResolvers and surfaces non-200 status errors until recovery", async (t) => {
+  const elements = new Map();
+  const get = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, { querySelector: get, setAttribute() {}, removeAttribute() {}, hidden: false, textContent: "" });
+    }
+    return elements.get(id);
+  };
+  const timeouts = [];
+  let nextTimerId = 1;
+  t.mock.method(globalThis, "setTimeout", (fn, delay) => {
+    const id = nextTimerId++;
+    timeouts.push({ id, fn, delay, cleared: false });
+    return id;
+  });
+  t.mock.method(globalThis, "clearTimeout", (id) => {
+    const entry = timeouts.find((x) => x.id === id);
+    if (entry) entry.cleared = true;
+  });
+  t.mock.method(globalThis, "setInterval", () => 999);
+
+  const origWithResolvers = Promise.withResolvers;
+  Object.defineProperty(Promise, "withResolvers", { configurable: true, writable: true, value: undefined });
+
+  const openedStreams = [];
+  const pinned = {
+    readPairing: async () => ({
+      record: JSON.stringify({
+        origin: "https://mock.test",
+        trust: "sha256/" + Buffer.alloc(32).toString("base64"),
+        token: "a".repeat(64),
+      }),
+    }),
+    async request({ path }) {
+      if (path === "/api/directory") {
+        return { status: 200, text: JSON.stringify({ bots: [{ id: "a", name: "A" }], rooms: [] }) };
+      }
+      return { status: 200, text: JSON.stringify({}) };
+    },
+    openStream(args, cb) {
+      openedStreams.push({ args, cb });
+    },
+    closeStream() {},
+  };
+
+  globalThis.window = {
+    addEventListener() {},
+    Capacitor: { isNativePlatform: () => true, Plugins: { PinnedHttp: pinned } },
+  };
+  globalThis.document = {
+    hidden: false,
+    documentElement: { dataset: {}, toggleAttribute() {}, removeAttribute() {} },
+    getElementById: get,
+    querySelector: get,
+    addEventListener() {},
+  };
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: () => null, removeItem() {} },
+  });
+  t.after(() => {
+    Object.defineProperty(Promise, "withResolvers", { configurable: true, writable: true, value: origWithResolvers });
+    for (const entry of timeouts) entry.cleared = true;
+    delete globalThis.window;
+    delete globalThis.document;
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  });
+
+  const { startClient, clientCall } = await import("../web/client.js?compatAndNon200");
+  const states = [];
+  const refresh = async () => {
+    const s = await clientCall("State");
+    if (s) states.push(s);
+  };
+  const activeTimeouts = () => timeouts.filter((x) => !x.cleared);
+
+  const startPromise = startClient(refresh);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(openedStreams.length, 1, "SSE must open without Promise.withResolvers");
+
+  // 429 with empty errorMsg surfaces a readable limit error and schedules reconnect.
+  const s1 = openedStreams[0];
+  s1.cb({ id: s1.args.id, kind: "open", status: 429 });
+  s1.cb({ id: s1.args.id, kind: "close" });
+  await startPromise;
+  assert.equal(get("status").hidden, false);
+  assert.match(get("status").textContent, /连接数已达上限/);
+  assert.equal(activeTimeouts().length, 1);
+
+  // Next retry gets 502 with empty errorMsg and surfaces HTTP 502 status.
+  const retry1 = activeTimeouts()[0];
+  retry1.cleared = true;
+  retry1.fn();
+  assert.equal(openedStreams.length, 2);
+  const s2 = openedStreams[1];
+  s2.cb({ id: s2.args.id, kind: "open", status: 502 });
+  s2.cb({ id: s2.args.id, kind: "close" });
+  assert.equal(get("status").hidden, false);
+  assert.match(get("status").textContent, /HTTP 502/);
+  assert.equal(activeTimeouts().length, 1);
+
+  // Recovery snapshot clears status and delivers messages.
+  const retry2 = activeTimeouts()[0];
+  retry2.cleared = true;
+  retry2.fn();
+  assert.equal(openedStreams.length, 3);
+  const s3 = openedStreams[2];
+  s3.cb({ id: s3.args.id, kind: "open", status: 200 });
+  s3.cb({
+    id: s3.args.id,
+    kind: "event",
+    event: "snapshot",
+    data: JSON.stringify({ id: "a", bot_id: "a", busy: false, messages: [{ id: "m1", text: "recovered" }] }),
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(get("status").hidden, true);
+  assert.equal(get("status").textContent, "");
+  assert.equal(states.at(-1).conversation.messages[0].text, "recovered");
+});

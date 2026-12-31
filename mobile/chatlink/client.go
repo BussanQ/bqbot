@@ -2,6 +2,7 @@
 package chatlink
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -33,6 +34,45 @@ type Transport struct {
 
 // Request sends a pinned gateway request using the credentials of this pairing.
 func (t *Transport) Request(origin, pin, route, path, token, body, etag string) (*Reply, error) {
+	c, err := t.getClient(origin, pin, route)
+	if err != nil {
+		return nil, err
+	}
+	return c.request(path, token, body, etag)
+}
+
+// StreamListener receives lifecycle callbacks and SSE frames from OpenStream.
+type StreamListener interface {
+	OnOpen(status int)
+	OnEvent(event, data string)
+	OnClose(errMsg string)
+}
+
+// StreamHandle cancels an active stream opened by OpenStream.
+type StreamHandle struct {
+	cancel context.CancelFunc
+}
+
+// Close stops the active stream and releases its underlying request.
+func (h *StreamHandle) Close() {
+	if h != nil && h.cancel != nil {
+		h.cancel()
+	}
+}
+
+// OpenStream opens a pinned server-sent events stream using LAN-first and Tailcat failover.
+func (t *Transport) OpenStream(origin, pin, route, path, token string, listener StreamListener) (*StreamHandle, error) {
+	if listener == nil {
+		return nil, errors.New("缺少流监听器")
+	}
+	c, err := t.getClient(origin, pin, route)
+	if err != nil {
+		return nil, err
+	}
+	return c.openStream(path, token, listener)
+}
+
+func (t *Transport) getClient(origin, pin, route string) (*client, error) {
 	t.mu.Lock()
 	c := t.current
 	if c == nil || origin != t.origin || pin != t.pin || route != t.route {
@@ -50,7 +90,7 @@ func (t *Transport) Request(origin, pin, route, path, token, body, etag string) 
 	} else {
 		t.mu.Unlock()
 	}
-	return c.request(path, token, body, etag)
+	return c, nil
 }
 
 // Close releases the current pairing's sockets, for logout or app shutdown.
@@ -270,6 +310,175 @@ func readReply(client *http.Client, req *http.Request) (*Reply, error) {
 		return nil, err
 	}
 	return &Reply{Status: res.StatusCode, Text: string(data), Etag: res.Header.Get("ETag")}, nil
+}
+
+const maxStreamFrameBytes = 16 << 20
+
+var streamReadTimeout = 35 * time.Second
+
+func (c *client) openStream(path, token string, listener StreamListener) (*StreamHandle, error) {
+	u, err := url.ParseRequestURI(path)
+	if err != nil || u.IsAbs() || !strings.HasPrefix(u.Path, "/api/") {
+		return nil, errors.New("无效的配对请求")
+	}
+	if _, err := http.NewRequest(http.MethodGet, c.origin+path, nil); err != nil {
+		return nil, errors.New("无效的配对请求")
+	}
+	ctx, cancel := context.WithCancel(c.ctx)
+	go c.runStream(ctx, path, token, listener)
+	return &StreamHandle{cancel: cancel}, nil
+}
+
+func (c *client) runStream(ctx context.Context, path, token string, listener StreamListener) {
+	closeMsg := ""
+	defer func() {
+		listener.OnClose(closeMsg)
+	}()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.origin+path, nil)
+	if err != nil {
+		closeMsg = "无效的配对请求"
+		return
+	}
+	req.Header.Set("Origin", c.origin)
+	req.Header.Set("Accept", "text/event-stream")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	canTunnel := c.away != nil && token != ""
+	c.mu.Lock()
+	tryLAN := !canTunnel || !time.Now().Before(c.probeAfter)
+	c.mu.Unlock()
+
+	var res *http.Response
+	var reqCancel context.CancelFunc
+	if tryLAN {
+		lanTimeout := 15 * time.Second
+		if canTunnel {
+			lanTimeout = 5 * time.Second
+		}
+		lanCtx, lanCancel := context.WithCancel(ctx)
+		direct := req.Clone(lanCtx)
+		direct.Close = canTunnel
+		timer := time.AfterFunc(lanTimeout, lanCancel)
+		res, err = c.lan.Do(direct)
+		if !timer.Stop() && err == nil {
+			res.Body.Close()
+			res = nil
+			err = context.DeadlineExceeded
+		}
+		if err == nil {
+			reqCancel = lanCancel
+		} else {
+			lanCancel()
+			if ctx.Err() != nil {
+				return
+			}
+			if errors.Is(err, errPin) || !canTunnel {
+				closeMsg = publicError(err).Error()
+				return
+			}
+			c.mu.Lock()
+			c.probeAfter = time.Now().Add(15 * time.Second)
+			c.mu.Unlock()
+		}
+	}
+	if res == nil {
+		awayCtx, awayCancel := context.WithCancel(ctx)
+		timer := time.AfterFunc(25*time.Second, awayCancel)
+		res, err = c.away.Do(req.Clone(awayCtx))
+		if !timer.Stop() && err == nil {
+			res.Body.Close()
+			res = nil
+			err = context.DeadlineExceeded
+		}
+		if err != nil {
+			awayCancel()
+			if ctx.Err() != nil {
+				return
+			}
+			c.mu.Lock()
+			c.probeAfter = time.Time{}
+			c.mu.Unlock()
+			closeMsg = publicError(err).Error()
+			return
+		}
+		reqCancel = awayCancel
+	}
+	defer reqCancel()
+	defer res.Body.Close()
+	stopClose := context.AfterFunc(ctx, func() { _ = res.Body.Close() })
+	defer stopClose()
+
+	if ctx.Err() != nil {
+		return
+	}
+	listener.OnOpen(res.StatusCode)
+	if res.StatusCode != http.StatusOK {
+		return
+	}
+	if strings.ToLower(strings.TrimSpace(strings.Split(res.Header.Get("Content-Type"), ";")[0])) != "text/event-stream" {
+		closeMsg = "无效的事件流响应"
+		return
+	}
+
+	var timedOut atomic.Bool
+	readTimer := time.AfterFunc(streamReadTimeout, func() {
+		timedOut.Store(true)
+		_ = res.Body.Close()
+	})
+	defer readTimer.Stop()
+
+	scanner := bufio.NewScanner(res.Body)
+	scanner.Buffer(make([]byte, 64<<10), maxStreamFrameBytes)
+	eventName := ""
+	var data []string
+	size := 0
+	dispatch := func() {
+		if len(data) > 0 && ctx.Err() == nil {
+			listener.OnEvent(eventName, strings.Join(data, "\n"))
+		}
+		eventName = ""
+		data = nil
+		size = 0
+	}
+	for scanner.Scan() {
+		readTimer.Reset(streamReadTimeout)
+		line := strings.TrimSuffix(scanner.Text(), "\r")
+		if line == "" {
+			dispatch()
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		field, value, _ := strings.Cut(line, ":")
+		value = strings.TrimPrefix(value, " ")
+		switch field {
+		case "event":
+			eventName = value
+		case "data":
+			size += len(value) + 1
+			if size > maxStreamFrameBytes {
+				closeMsg = "事件流帧过大"
+				return
+			}
+			data = append(data, value)
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if timedOut.Load() {
+		closeMsg = "连接超时"
+		return
+	}
+	if err := scanner.Err(); err != nil {
+		closeMsg = publicError(err).Error()
+		return
+	}
+	closeMsg = "事件流已断开"
 }
 
 func publicError(err error) error {

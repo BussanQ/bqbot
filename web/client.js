@@ -1,5 +1,5 @@
 // Browser and Capacitor clients share the same paired workspace API and conversation UI.
-import { httpsOrigin, loadPairedHost, nativeRequest, pairingCandidate, parsePairingOffer, savePairedHost, withMobileRoute } from "./pairing.js";
+import { canNativeStream, httpsOrigin, loadPairedHost, nativeRequest, openNativeStream, pairingCandidate, parsePairingOffer, savePairedHost, withMobileRoute } from "./pairing.js";
 
 const native = !!window.Capacitor?.isNativePlatform?.();
 const $ = (id) => document.getElementById(id);
@@ -9,6 +9,10 @@ let selected = null, directory = null;
 let lastView = null, historyPage = null;
 const IDLE_POLL_MS = 1500;
 const ACTIVE_POLL_MS = 180;
+const STREAM_RENDER_MS = 50;
+const STREAM_READ_TIMEOUT_MS = 35000;
+const STREAM_BACKOFF_MIN_MS = 500;
+const STREAM_BACKOFF_MAX_MS = 5000;
 let authenticated = false,
   prioritizeConversation = false,
   generation = 0,
@@ -16,16 +20,403 @@ let authenticated = false,
   pollTimer = null,
   polling = false,
   streamActive = false,
-  pollTick = null;
+  pollTick = null,
+  refreshUI = null,
+  streamSupportedOnServer = true,
+  activeStream = null,
+  liveConversation = null,
+  liveChoice = null,
+  streamError = "",
+  streamRenderTimer = null,
+  streamReconnectTimer = null,
+  streamBackoffMs = STREAM_BACKOFF_MIN_MS;
 
+function canUseStream() {
+  if (!streamSupportedOnServer) return false;
+  if (native) return canNativeStream(window.Capacitor?.Plugins) && !!host.token;
+  return typeof fetch === "function" && typeof ReadableStream !== "undefined"
+    && typeof TextDecoder !== "undefined" && typeof AbortController !== "undefined";
+}
 function canFastPoll() {
-  return authenticated && streamActive && !!pollTick && typeof document !== "undefined" && !document.hidden;
+  return !canUseStream() && authenticated && streamActive && !!pollTick && typeof document !== "undefined" && !document.hidden;
 }
 function stopFastPoll() {
   if (pollTimer !== null) {
     clearTimeout(pollTimer);
     pollTimer = null;
   }
+}
+function clearStreamTimers() {
+  if (streamRenderTimer !== null) {
+    clearTimeout(streamRenderTimer);
+    streamRenderTimer = null;
+  }
+  if (streamReconnectTimer !== null) {
+    clearTimeout(streamReconnectTimer);
+    streamReconnectTimer = null;
+  }
+}
+function stopStream({ clearLive = false } = {}) {
+  clearStreamTimers();
+  if (activeStream) {
+    const current = activeStream;
+    activeStream = null;
+    current.resolveFirst(null);
+    current.handle?.close?.();
+  }
+  if (clearLive) {
+    liveConversation = null;
+    liveChoice = null;
+    streamError = "";
+  }
+}
+function showClientStatus(message) {
+  if (typeof document === "undefined") return;
+  const el = $("status");
+  if (!el) return;
+  el.hidden = !message;
+  el.textContent = message || "";
+}
+function triggerRefresh() {
+  if (!refreshUI || !authenticated || typeof document === "undefined" || document.hidden) return;
+  refreshUI().catch((e) => {
+    showClientStatus(e.message);
+  });
+}
+function scheduleStreamRender(immediate = false) {
+  if (!refreshUI || !authenticated || typeof document === "undefined" || document.hidden) return;
+  if (immediate) {
+    if (streamRenderTimer !== null) {
+      clearTimeout(streamRenderTimer);
+      streamRenderTimer = null;
+    }
+    triggerRefresh();
+    return;
+  }
+  if (streamRenderTimer !== null) return;
+  streamRenderTimer = setTimeout(() => {
+    streamRenderTimer = null;
+    triggerRefresh();
+  }, STREAM_RENDER_MS);
+}
+function scheduleStreamReconnect() {
+  if (streamReconnectTimer !== null || !authenticated || !selected || !canUseStream()) return;
+  if (typeof document === "undefined" || document.hidden) return;
+  const delay = streamBackoffMs;
+  streamBackoffMs = Math.min(STREAM_BACKOFF_MAX_MS, streamBackoffMs * 2);
+  streamReconnectTimer = setTimeout(() => {
+    streamReconnectTimer = null;
+    if (!authenticated || !selected || !canUseStream() || typeof document === "undefined" || document.hidden) return;
+    openConversationStream(selected, generation);
+  }, delay);
+}
+function openBrowserStream(path, handlers) {
+  const controller = new AbortController();
+  let closed = false;
+  let closedByUser = false;
+  let timedOut = false;
+  let readTimer = null;
+  const clearTimer = () => {
+    if (readTimer !== null) {
+      clearTimeout(readTimer);
+      readTimer = null;
+    }
+  };
+  const resetTimer = () => {
+    clearTimer();
+    readTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, STREAM_READ_TIMEOUT_MS);
+  };
+  const finish = (error = "") => {
+    clearTimer();
+    if (closed) return;
+    closed = true;
+    handlers.onClose?.(error, "");
+  };
+  const close = () => {
+    closedByUser = true;
+    clearTimer();
+    controller.abort();
+  };
+  (async () => {
+    try {
+      resetTimer();
+      const res = await fetch(path, {
+        method: "GET",
+        headers: { Accept: "text/event-stream" },
+        credentials: "same-origin",
+        redirect: "error",
+        signal: controller.signal,
+      });
+      if (closedByUser) {
+        await res.body?.cancel?.().catch(() => {});
+        finish("");
+        return;
+      }
+      handlers.onOpen?.(res.status);
+      const contentType = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+      if (res.status !== 200 || contentType !== "text/event-stream" || !res.body?.getReader) {
+        await res.body?.cancel?.().catch(() => {});
+        finish(res.status === 200 ? "无效的事件流响应" : "");
+        return;
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let eventName = "";
+      let dataLines = [];
+      const dispatch = () => {
+        if (dataLines.length > 0 && !closedByUser) {
+          const kind = eventName;
+          const payload = dataLines.join("\n");
+          eventName = "";
+          dataLines = [];
+          handlers.onEvent?.(kind, payload);
+        } else {
+          eventName = "";
+          dataLines = [];
+        }
+      };
+      const consumeLine = (rawLine) => {
+        const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+        if (line === "") {
+          dispatch();
+          return;
+        }
+        if (line.startsWith(":")) return;
+        const colon = line.indexOf(":");
+        const field = colon >= 0 ? line.slice(0, colon) : line;
+        let value = colon >= 0 ? line.slice(colon + 1) : "";
+        if (value.startsWith(" ")) value = value.slice(1);
+        if (field === "event") eventName = value;
+        else if (field === "data") dataLines.push(value);
+      };
+      while (true) {
+        resetTimer();
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let nl;
+        while ((nl = buffer.indexOf("\n")) >= 0) {
+          consumeLine(buffer.slice(0, nl));
+          buffer = buffer.slice(nl + 1);
+        }
+      }
+      if (closedByUser) finish("");
+      else finish("事件流已断开");
+    } catch (error) {
+      if (closedByUser) finish("");
+      else if (timedOut) finish("连接超时");
+      else finish(error?.message || "连接已断开");
+    }
+  })();
+  return { close };
+}
+function mergeHistory(choice, c) {
+  if (!c) return null;
+  const tail = c.messages || [];
+  const previous = historyPage;
+  const join = previous?.choice === choice && previous.expanded && tail.length
+    ? previous.rows.findIndex(m => m.id === tail[0].id) : -1;
+  // Keep older pages locally. Each snapshot transfers only the live tail.
+  historyPage = join >= 0
+    ? { ...previous, rows: previous.rows.slice(0, join).concat(tail) }
+    : { choice, rows: tail, before: c.older_before, expanded: false };
+  return { ...c, messages: historyPage.rows, older_before: historyPage.before, approvals: [], pending: c.pending || [] };
+}
+function applyStreamUpdate(choice, u) {
+  if (!liveConversation || liveChoice !== choice) return false;
+  const rows = (historyPage?.choice === choice ? historyPage.rows : (liveConversation.messages || [])).slice();
+  let pending = (liveConversation.pending || []).slice();
+  const active = new Set(liveConversation.active_replies || []);
+
+  if (u.queued_user && !pending.some((m) => m.id === u.queued_user.id)) {
+    pending.push(u.queued_user);
+  }
+  if (u.user) {
+    pending = pending.filter((m) => m.id !== u.user.id);
+    const idx = rows.findIndex((m) => m.id === u.user.id);
+    if (idx >= 0) rows[idx] = u.user;
+    else rows.push(u.user);
+  }
+  if (u.queued === 0) pending = [];
+
+  if (u.reply) {
+    const idx = rows.findIndex((m) => m.id === u.reply.id);
+    if (idx >= 0) rows[idx] = u.reply;
+    else rows.push(u.reply);
+    if (u.reply.id) active.add(u.reply.id);
+  } else if (u.reply_id && u.reply_delta) {
+    const idx = rows.findIndex((m) => m.id === u.reply_id);
+    if (idx < 0) return false;
+    rows[idx] = { ...rows[idx], text: (rows[idx].text || "") + u.reply_delta };
+    active.add(u.reply_id);
+  }
+
+  if (historyPage?.choice === choice) {
+    historyPage = { ...historyPage, rows };
+  }
+  liveConversation = {
+    ...liveConversation,
+    messages: rows,
+    pending,
+    busy: !!u.busy,
+    running: u.running ?? liveConversation.running ?? 0,
+    queued: u.queued ?? liveConversation.queued ?? 0,
+    active_replies: [...active],
+  };
+  if (u.error) {
+    streamError = u.error;
+    showClientStatus(streamError);
+  }
+  return true;
+}
+function openConversationStream(choice, version) {
+  if (!authenticated || !choice || !canUseStream() || typeof document === "undefined" || document.hidden) return null;
+  const key = `${choice.scope}:${choice.id}:${choice.bot}:${version}`;
+  if (activeStream && activeStream.key === key) return activeStream;
+  stopStream();
+  const path = "/api/conversation/events?" + new URLSearchParams(choice);
+  let resolveFirstRaw;
+  const firstSnapshot = new Promise((resolve) => {
+    resolveFirstRaw = resolve;
+  });
+  let firstSettled = false;
+  const resolveFirst = (value) => {
+    if (!firstSettled) {
+      firstSettled = true;
+      resolveFirstRaw(value);
+    }
+  };
+  const streamObj = {
+    key,
+    version,
+    choice,
+    ready: false,
+    awaited: false,
+    status: 0,
+    handle: null,
+    firstSnapshot,
+    resolveFirst,
+  };
+  activeStream = streamObj;
+  const handlers = {
+    onOpen(status) {
+      if (activeStream !== streamObj || version !== generation) return;
+      streamObj.status = status;
+      if (status === 401) {
+        stopStream({ clearLive: true });
+        pairScreen("配对已失效，请重新连接。");
+        return;
+      }
+      if (status === 404 || status === 501) {
+        streamSupportedOnServer = false;
+        stopStream({ clearLive: true });
+        if (!streamObj.awaited) triggerRefresh();
+      }
+    },
+    onEvent(eventName, rawData) {
+      if (activeStream !== streamObj || version !== generation) return;
+      let data;
+      try {
+        data = JSON.parse(rawData);
+      } catch {
+        return;
+      }
+      if (eventName === "snapshot") {
+        const wasReady = streamObj.ready;
+        streamObj.ready = true;
+        streamBackoffMs = STREAM_BACKOFF_MIN_MS;
+        streamError = data?.error || "";
+        liveChoice = choice;
+        liveConversation = mergeHistory(choice, data);
+        showClientStatus(streamError);
+        resolveFirst(liveConversation);
+        if (wasReady || !streamObj.awaited) scheduleStreamRender(true);
+      } else if (eventName === "update") {
+        if (!applyStreamUpdate(choice, data)) {
+          stopStream();
+          scheduleStreamReconnect();
+          return;
+        }
+        scheduleStreamRender(false);
+      } else if (eventName === "directory") {
+        directory = data;
+        directoryAt = Date.now();
+        const exists =
+          choice.scope === "room"
+            ? directory.rooms.some((r) => r.id === choice.id)
+            : directory.bots.some((b) => b.id === choice.id);
+        if (!exists) {
+          selected = null;
+          stopStream({ clearLive: true });
+          triggerRefresh();
+        } else {
+          scheduleStreamRender(true);
+        }
+      }
+    },
+    onClose(errorMsg, code) {
+      if (activeStream !== streamObj) return;
+      activeStream = null;
+      resolveFirst(null);
+      if (code === "PIN_VALIDATION") {
+        stopStream({ clearLive: true });
+        pairScreen(errorMsg || "无法验证主机证书或公钥，请核对电脑后重新扫码。");
+        return;
+      }
+      if (!authenticated || version !== generation || typeof document === "undefined" || document.hidden) return;
+      if (streamObj.status === 401) return;
+      if (streamObj.status === 404 || streamObj.status === 501) {
+        if (!streamObj.awaited) triggerRefresh();
+        return;
+      }
+      if (streamObj.status === 403) {
+        directoryAt = 0;
+        selected = null;
+        liveConversation = null;
+        liveChoice = null;
+        triggerRefresh();
+        return;
+      }
+      const statusMessage =
+        !errorMsg && streamObj.status && streamObj.status !== 200
+          ? streamObj.status === 429
+            ? "当前设备连接数已达上限，请关闭多余标签页后重试。"
+            : `连接异常（HTTP ${streamObj.status}），正在重试…`
+          : errorMsg;
+      if (statusMessage) {
+        streamError = statusMessage;
+        showClientStatus(statusMessage);
+      }
+      scheduleStreamReconnect();
+    },
+  };
+  try {
+    const handle = native
+      ? openNativeStream(window.Capacitor.Plugins, host, path, handlers)
+      : openBrowserStream(path, handlers);
+    if (activeStream !== streamObj) {
+      handle?.close?.();
+      return null;
+    }
+    streamObj.handle = handle;
+  } catch (error) {
+    activeStream = null;
+    resolveFirst(null);
+    if (error.code === "PIN_VALIDATION" && authenticated) {
+      stopStream({ clearLive: true });
+      pairScreen(error.message);
+    } else {
+      streamError = error.message;
+      showClientStatus(error.message);
+      scheduleStreamReconnect();
+    }
+    return null;
+  }
+  return streamObj;
 }
 async function runPollTick() {
   if (!pollTick || polling || typeof document === "undefined" || document.hidden) return;
@@ -60,6 +451,7 @@ function showClientScreen(screen) {
 function pairScreen(message = "") {
   authenticated = false;
   prioritizeConversation = false;
+  stopStream({ clearLive: true });
   setStreamActive(false);
   stopFastPoll();
   selected = directory = null;
@@ -135,7 +527,9 @@ async function state() {
   // directory, and explicit invalidations after edits always take priority.
   const deferDirectory = prioritizeConversation && directoryAt !== 0;
   prioritizeConversation = false;
-  if (!directory || (!deferDirectory && Date.now() - directoryAt > 15000)) {
+  const streamLive = canUseStream() && activeStream?.ready && liveChoice === selected && !!liveConversation;
+  const needDirectory = !directory || directoryAt === 0 || (!streamLive && !deferDirectory && Date.now() - directoryAt > 15000);
+  if (needDirectory) {
     const current = await request("/api/directory");
     if (version !== generation) return null;
     directory = current;
@@ -145,7 +539,10 @@ async function state() {
         selected.scope === "room"
           ? directory.rooms.some((r) => r.id === selected.id)
           : directory.bots.some((b) => b.id === selected.id);
-      if (!exists) selected = null;
+      if (!exists) {
+        selected = null;
+        stopStream({ clearLive: true });
+      }
     }
   }
   if (!selected) {
@@ -153,29 +550,44 @@ async function state() {
     else if (directory.rooms.length) selected = target("room", directory.rooms[0].id);
   }
   const choice = selected;
-  let c = choice ? await request("/api/conversation?" + new URLSearchParams(choice)) : null;
-  if (version !== generation) return null;
-  setStreamActive(c?.busy || c?.active_replies?.length > 0);
-  if (c) {
-    const tail = c.messages || [];
-    const previous = historyPage;
-    const join = previous?.choice === choice && previous.expanded && tail.length
-      ? previous.rows.findIndex(m => m.id === tail[0].id) : -1;
-    // Keep older pages locally. Each poll transfers only the live tail.
-    historyPage = join >= 0
-      ? {...previous, rows: previous.rows.slice(0, join).concat(tail)}
-      : {choice, rows: tail, before: c.older_before, expanded: false};
-    c = {...c, messages: historyPage.rows, older_before: historyPage.before, approvals: [], pending: c.pending || []};
+  let c = null;
+  if (choice) {
+    if (canUseStream() && typeof document !== "undefined" && !document.hidden) {
+      const stream = openConversationStream(choice, version);
+      if (liveChoice === choice && liveConversation) {
+        c = liveConversation;
+      } else if (stream) {
+        stream.awaited = true;
+        const snap = await stream.firstSnapshot;
+        if (version !== generation) return null;
+        if (snap) {
+          c = snap;
+        } else if (!canUseStream()) {
+          const fetched = await request("/api/conversation?" + new URLSearchParams(choice));
+          if (version !== generation) return null;
+          setStreamActive(fetched?.busy || fetched?.active_replies?.length > 0);
+          c = mergeHistory(choice, fetched);
+        } else {
+          return null;
+        }
+      }
+    } else {
+      const fetched = await request("/api/conversation?" + new URLSearchParams(choice));
+      if (version !== generation) return null;
+      setStreamActive(fetched?.busy || fetched?.active_replies?.length > 0);
+      c = mergeHistory(choice, fetched);
+    }
   }
   document.documentElement.toggleAttribute("data-providers", directory.providers);
   document.documentElement.toggleAttribute("data-workspace", !!directory.workspace);
-  return { ...empty(), ...directory, selected: choice?.bot || "", conversation: c };
+  return { ...empty(), ...directory, selected: choice?.bot || "", conversation: c, status: streamError };
 }
 async function action(v) {
   switch (v.kind) {
     case "select":
       selected = target(v.scope, v.id);
       prioritizeConversation = true;
+      stopStream({ clearLive: true });
       setStreamActive(false);
       generation++;
       document.documentElement.removeAttribute("data-nav-open");
@@ -190,10 +602,14 @@ async function action(v) {
       const data = await request("/api/conversation?" + new URLSearchParams({...selected, before: page.before}));
       if (page.choice === selected) {
         historyPage = {choice: selected, rows: (data.messages || []).concat(page.rows), before: data.older_before, expanded: true};
+        if (liveChoice === selected && liveConversation) {
+          liveConversation = { ...liveConversation, messages: historyPage.rows, older_before: historyPage.before };
+        }
       }
       return;
     }
     case "send": {
+      const version = generation;
       const to = target(v.scope, v.id);
       const res = await request("/api/messages?" + new URLSearchParams(to), {
         text: v.text,
@@ -201,7 +617,16 @@ async function action(v) {
         reply_to: v.reply_to,
         mode: v.mode,
       });
-      setStreamActive(true);
+      if (version === generation && authenticated) {
+        if (canUseStream()) {
+          if (!activeStream && selected) {
+            streamBackoffMs = STREAM_BACKOFF_MIN_MS;
+            openConversationStream(selected, generation);
+          }
+        } else {
+          setStreamActive(true);
+        }
+      }
       return res;
     }
     case "stop":
@@ -214,6 +639,8 @@ async function action(v) {
       });
       directoryAt = 0;
       selected = target("room", room.id);
+      stopStream({ clearLive: true });
+      setStreamActive(false);
       document.documentElement.removeAttribute("data-nav-open");
       generation++;
       return room;
@@ -221,6 +648,7 @@ async function action(v) {
     case "save-partner-config":
       await request("/api/partner-config?bot=" + encodeURIComponent(v.id), { revision: v.revision, profile: v.profile });
       directoryAt = 0;
+      stopStream();
       generation++;
       return;
     case "providers":
@@ -232,6 +660,9 @@ async function action(v) {
       return request("/api/computers");
     case "update-provider":
       return request("/api/providers", v.provider);
+    case "dismiss-status":
+      streamError = "";
+      return;
   }
   throw Error("此操作需要在桌面端完成");
 }
@@ -358,6 +789,7 @@ function configureKeyboardAccessory() {
 }
 
 export async function startClient(refresh) {
+  refreshUI = refresh;
   document.documentElement.dataset.client = native ? "mobile" : "web";
   let restoreError = "", legacy = false;
   if (native) {
@@ -391,6 +823,7 @@ export async function startClient(refresh) {
     try {
       await request("/logout", {});
       authenticated = false;
+      stopStream({ clearLive: true });
       setStreamActive(false);
       stopFastPoll();
       if (native && !legacy) await savePairedHost(window.Capacitor.Plugins, { origin: host.origin, trust: host.trust, token: "" });
@@ -432,6 +865,8 @@ export async function startClient(refresh) {
       restoreError = "";
     }
     host = candidate;
+    streamSupportedOnServer = true;
+    streamBackoffMs = STREAM_BACKOFF_MIN_MS;
     connected();
     await refresh();
     if (canFastPoll()) scheduleFastPoll();
@@ -474,6 +909,16 @@ export async function startClient(refresh) {
   window.addEventListener("pagehide", () => {
     scanner?.abort();
     stopFastPoll();
+    stopStream();
+  });
+  window.addEventListener("pageshow", () => {
+    if (typeof document === "undefined" || document.hidden) return;
+    if (authenticated && canUseStream()) {
+      streamBackoffMs = STREAM_BACKOFF_MIN_MS;
+      if (selected) openConversationStream(selected, generation);
+    } else if (canFastPoll()) {
+      scheduleFastPoll();
+    }
   });
 
   form.onsubmit = (event) => {
@@ -535,6 +980,37 @@ export async function startClient(refresh) {
   pollTick = async () => {
     if (typeof document === "undefined" || document.hidden) return;
     if (authenticated) {
+      if (canUseStream()) {
+        if (!activeStream && streamReconnectTimer === null && selected) {
+          openConversationStream(selected, generation);
+          return;
+        }
+        if (activeStream?.ready && !liveConversation?.busy && Date.now() - directoryAt > 15000) {
+          const version = generation;
+          try {
+            const current = await request("/api/directory");
+            if (version !== generation) return;
+            directory = current;
+            directoryAt = Date.now();
+            if (selected) {
+              const exists =
+                selected.scope === "room"
+                  ? directory.rooms.some((r) => r.id === selected.id)
+                  : directory.bots.some((b) => b.id === selected.id);
+              if (!exists) {
+                selected = null;
+                stopStream({ clearLive: true });
+                await refresh();
+                return;
+              }
+            }
+            scheduleStreamRender(true);
+          } catch (e) {
+            showClientStatus(e.message);
+          }
+        }
+        return;
+      }
       try {
         await refresh();
       } catch (e) {
@@ -554,15 +1030,23 @@ export async function startClient(refresh) {
     }
   };
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) stopFastPoll();
-    else if (canFastPoll()) scheduleFastPoll();
+    if (document.hidden) {
+      stopFastPoll();
+      stopStream();
+    } else if (authenticated && canUseStream()) {
+      streamBackoffMs = STREAM_BACKOFF_MIN_MS;
+      if (selected) openConversationStream(selected, generation);
+      else triggerRefresh();
+    } else if (canFastPoll()) {
+      scheduleFastPoll();
+    }
   });
   if (!native || host.token || legacy) await restore();
   if (authenticated) await refresh();
   if (canFastPoll()) scheduleFastPoll();
   setInterval(() => {
     if (typeof document === "undefined" || document.hidden || polling) return;
-    if (streamActive && pollTimer !== null) return;
+    if (!canUseStream() && streamActive && pollTimer !== null) return;
     runPollTick();
   }, IDLE_POLL_MS);
 }

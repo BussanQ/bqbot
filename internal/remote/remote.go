@@ -3,6 +3,7 @@ package remote
 
 import (
 	"bqbot/web"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -49,7 +50,12 @@ type Gateway struct {
 	closed          bool
 	sessionDir      string
 	sessions        map[string]deviceGrant
+	streams         map[string]map[*sseStream]struct{}
 	control         *computerGrant
+}
+
+type sseStream struct {
+	cancel context.CancelFunc
 }
 type State struct {
 	Enabled         bool     `json:"enabled"`
@@ -92,7 +98,7 @@ func chatHTTPServer(handler http.Handler) *http.Server {
 }
 
 func serveGateway(backend Backend, origin string, ln net.Listener, config *tls.Config, certificatePath, pairTrust, sessionDir string) (*Gateway, error) {
-	g := &Gateway{backend: backend, origin: origin, address: ln.Addr().String(), certificatePath: certificatePath, pairTrust: pairTrust, sessionDir: sessionDir, sessions: map[string]deviceGrant{}}
+	g := &Gateway{backend: backend, origin: origin, address: ln.Addr().String(), certificatePath: certificatePath, pairTrust: pairTrust, sessionDir: sessionDir, sessions: map[string]deviceGrant{}, streams: map[string]map[*sseStream]struct{}{}}
 	if err := g.loadSessions(); err != nil {
 		ln.Close()
 		return nil, err
@@ -117,7 +123,11 @@ func (g *Gateway) Close() error {
 	g.closed = true
 	g.stopComputerLocked()
 	g.expires = time.Time{}
+	cancels := g.takeAllStreamsLocked()
 	g.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 	err := g.server.Close()
 	if g.tunnel != nil {
 		g.tunnel.close()
@@ -126,14 +136,87 @@ func (g *Gateway) Close() error {
 }
 func (g *Gateway) Revoke() error {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	if err := RevokeStoredDevices(g.sessionDir); err != nil {
+		g.mu.Unlock()
 		return err
 	}
 	clear(g.sessions)
 	g.stopComputerLocked()
 	g.expires = time.Time{}
+	cancels := g.takeAllStreamsLocked()
+	g.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 	return nil
+}
+
+const maxStreamsPerDevice = 16
+
+func (g *Gateway) registerStream(deviceKey string, cancel context.CancelFunc) (func(), int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return nil, http.StatusUnauthorized
+	}
+	grant, ok := g.sessions[deviceKey]
+	if !ok || grant.expired(time.Now()) {
+		return nil, http.StatusUnauthorized
+	}
+	set := g.streams[deviceKey]
+	if len(set) >= maxStreamsPerDevice {
+		return nil, http.StatusTooManyRequests
+	}
+	if set == nil {
+		set = map[*sseStream]struct{}{}
+		g.streams[deviceKey] = set
+	}
+	entry := &sseStream{cancel: cancel}
+	set[entry] = struct{}{}
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if cur := g.streams[deviceKey]; cur != nil {
+			delete(cur, entry)
+			if len(cur) == 0 {
+				delete(g.streams, deviceKey)
+			}
+		}
+	}, 0
+}
+
+func (g *Gateway) sessionActive(deviceKey string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return false
+	}
+	grant, ok := g.sessions[deviceKey]
+	return ok && !grant.expired(time.Now())
+}
+
+func (g *Gateway) takeDeviceStreamsLocked(deviceKey string) []context.CancelFunc {
+	set := g.streams[deviceKey]
+	if len(set) == 0 {
+		return nil
+	}
+	cancels := make([]context.CancelFunc, 0, len(set))
+	for s := range set {
+		cancels = append(cancels, s.cancel)
+	}
+	delete(g.streams, deviceKey)
+	return cancels
+}
+
+func (g *Gateway) takeAllStreamsLocked() []context.CancelFunc {
+	var cancels []context.CancelFunc
+	for key, set := range g.streams {
+		for s := range set {
+			cancels = append(cancels, s.cancel)
+		}
+		delete(g.streams, key)
+	}
+	return cancels
 }
 func (g *Gateway) State() State {
 	g.mu.Lock()
@@ -286,7 +369,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
-		g.chatAPI(w, r)
+		g.chatAPI(w, r, key)
 		return
 	}
 	switch {
@@ -308,7 +391,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if g.control != nil && g.control.device == key {
 			g.stopComputerLocked()
 		}
+		cancels := g.takeDeviceStreamsLocked(key)
 		g.mu.Unlock()
+		for _, cancel := range cancels {
+			cancel()
+		}
 		http.SetCookie(w, &http.Cookie{Name: "bqbot_device", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 		respond(w, 200, struct{}{})
 	case r.Method == "GET" && r.URL.Path == "/bots":

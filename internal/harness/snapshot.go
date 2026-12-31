@@ -145,6 +145,7 @@ func (h *Harness) ConversationSnapshot(id string, room bool) (Update, error) {
 	defer h.mu.Unlock()
 	var u Update
 	var err error
+	u.Sequence = h.sequence
 	if room {
 		u.RoomID = id
 		u.Messages, err = h.Store.RoomTranscript(id)

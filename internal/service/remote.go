@@ -23,6 +23,10 @@ func (b remoteBackend) ConversationSnapshot(id string, room bool) (harness.Updat
 	return b.server.h.ConversationSnapshot(id, room)
 }
 
+func (b remoteBackend) Subscribe() (<-chan harness.Update, func()) {
+	return b.server.h.Subscribe()
+}
+
 func partnerProfile(bot store.Bot) (remote.PartnerProfile, string) {
 	p := remote.PartnerProfile{Name: bot.Name, Avatar: bot.Avatar, Engine: bot.Engine, Model: bot.Model, Effort: bot.Effort, Persona: bot.Persona}
 	// Include the provider binding so an old editor cannot change a newly selected connection.
