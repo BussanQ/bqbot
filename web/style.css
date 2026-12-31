@@ -626,7 +626,6 @@ kbd {
 }
 .topbar-actions .icon-button { width: 36px; height: 36px; }
 .topbar-actions svg, #client-nav svg { width: 20px; height: 20px; }
-#client-nav svg { transform: scaleX(-1); }
 #details[aria-expanded="true"] {
   color: var(--accent);
   background: var(--accent-soft);

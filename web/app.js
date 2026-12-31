@@ -26,8 +26,8 @@ const paths = {
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   compose:
     "M14 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-9M17 3l4 4-10 10-5 1 1-5z",
-  panel:
-    "M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1M15 3v18",
+  menu: "M4 7h16M4 12h11M4 17h16",
+  info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 11.5v4.5M12 8.25h.01",
   chevron: "m8 10 4 4 4-4",
   sliders: "M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m7 10a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0",
   eye: "M2 12Q12-4 22 12 12 28 2 12ZM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0",
@@ -101,7 +101,9 @@ function bindNavigation() {
     const drawer = open && drawerLayout.matches;
     setInert(main, drawer);
     toggle.setAttribute("aria-expanded", String(open));
-    toggle.setAttribute("aria-label", open ? "收起对话列表" : "打开对话列表");
+    const navLabel = open ? "收起对话列表" : "打开对话列表";
+    toggle.setAttribute("aria-label", navLabel);
+    toggle.title = navLabel;
     if (drawer && !wasDrawer) {
       const target = nav.querySelector(".selected") ||
         [...nav.querySelectorAll("button:enabled")].find(button => button.getClientRects().length);
